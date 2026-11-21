@@ -31,6 +31,9 @@ Changes to the `rnakinet` Python package (the `rnakinet-inference` and
   seen by the model), trained with a positive-unlabeled loss and a run
   adversary. It scores reads of any length above `--min-len`, on their
   first 200k samples. No packaged model yet (use `--model-path`).
+  For training, `adv_target` (e.g. `cell_line`, with `run_groups`) makes
+  the adversary predict each read's group from labeled and control reads
+  together instead of its run within each class.
 - `--crop`: score only the first CROP samples of longer reads.
 - `--max-len 0`: no upper read length limit (not for padded
   architectures).

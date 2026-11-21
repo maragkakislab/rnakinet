@@ -28,6 +28,12 @@ Training (one run): plain BCE for loss_warmup_steps, then
   is constant within a run). The reversed gradient pushes the network to
   make runs of a class indistinguishable. Its weight ramps from 0 to
   adv_weight over adv_ramp_steps (DANN schedule).
+  With adv_target other than 'run' (e.g. 'cell_line'), a single head
+  predicts each read's group (run_groups: the group index of every
+  labeling and control run) from labeling and control reads together.
+  As a group has labeling and control runs, the label tells little about
+  the group; reads are weighted so that each group weighs the same within
+  each class (a group with an extra control run does not lean unlabeled).
 Checkpoint selection and early stopping (on valid_loss) start once the
 adversary is fully on (selection_start_step).
 
@@ -35,8 +41,8 @@ Inference scores reads of any length above the minimum, cut to their first
 200k samples (the longest training reads; inference_crop).
 
 The adversary heads exist only in training (train.py passes the run counts,
-needs_runs); inference builds the model without them and drops their
-weights on loading."""
+needs_runs; the workflow passes run_groups); inference builds the model
+without them and drops their weights on loading."""
 import math
 
 import lightning.pytorch as pl
@@ -75,7 +81,8 @@ class RNAkinetV3(pl.LightningModule):
     def __init__(self, lr=1e-4, warmup_steps=100, wd=0.01, logging_steps=1,
                  n_pos_runs=0, n_neg_runs=0, labeled_fraction=0.8,
                  loss_warmup_steps=150000, adv_weight=0.1,
-                 adv_ramp_steps=20000, adv_hidden=64):
+                 adv_ramp_steps=20000, adv_hidden=64, adv_target='run',
+                 run_groups=None):
         super().__init__()
         self.lr = lr
         self.warmup_steps = warmup_steps
@@ -101,13 +108,21 @@ class RNAkinetV3(pl.LightningModule):
             torch.nn.Linear(embedding, 64), torch.nn.ReLU(),
             torch.nn.Linear(64, 1))
 
-        self.n_runs = {'pos': n_pos_runs, 'neg': n_neg_runs}
-        self.adversary = torch.nn.ModuleDict({
-            side: torch.nn.Sequential(
+        def head(n):
+            return torch.nn.Sequential(
                 torch.nn.Linear(embedding, adv_hidden), torch.nn.ReLU(),
                 torch.nn.Linear(adv_hidden, n))
-            for side, n in self.n_runs.items() if n >= 2
-        })
+
+        self.n_runs = {'pos': n_pos_runs, 'neg': n_neg_runs}
+        self.adv_target = adv_target
+        if adv_target == 'run':
+            self.adversary = torch.nn.ModuleDict({
+                side: head(n) for side, n in self.n_runs.items() if n >= 2})
+        else:
+            self.adversary = torch.nn.ModuleDict()
+            # no run_groups: a model built for inference
+            if run_groups:
+                self.init_group_adversary(run_groups, head)
 
         self.acc = torchmetrics.classification.Accuracy(task='binary')
         self.ce = torch.nn.BCELoss()
@@ -115,6 +130,28 @@ class RNAkinetV3(pl.LightningModule):
         self.training_step_counter = 0
         self.cumulative_loss = 0
         self.cumulative_acc = 0
+
+    def init_group_adversary(self, run_groups, head):
+        """The group head, the group of each run per class and the read
+        weights: with runs sampled uniformly within a class, group g holds
+        a share n(c, g) / n(c) of class c's reads; weight
+        n(c) / (n_groups n(c, g)) gives each group the same weight."""
+        pos = torch.as_tensor(run_groups['pos'])
+        neg = torch.as_tensor(run_groups['neg'])
+        if len(pos) != self.n_runs['pos'] or len(neg) != self.n_runs['neg']:
+            raise ValueError('run_groups: one group per labeling and per '
+                             'control run')
+        self.n_groups = int(torch.cat([pos, neg]).max()) + 1
+        if self.n_groups < 2:
+            return
+        self.adversary['group'] = head(self.n_groups)
+        for side, groups in (('pos', pos), ('neg', neg)):
+            counts = torch.bincount(groups, minlength=self.n_groups).float()
+            weights = len(groups) / (self.n_groups * counts.clamp(min=1))
+            self.register_buffer(f'group_of_{side}', groups,
+                                 persistent=False)
+            self.register_buffer(f'group_weight_{side}', weights,
+                                 persistent=False)
 
     # network
 
@@ -202,6 +239,8 @@ class RNAkinetV3(pl.LightningModule):
 
     def adversary_loss(self, embedding, y, runs, weight, loss_type):
         reversed_ = GradientReversal.apply(embedding, weight)
+        if 'group' in self.adversary:
+            return self.group_adversary_loss(reversed_, y, runs, loss_type)
         total = 0.0
         sync = loss_type == 'valid'
         for side, label in (('pos', True), ('neg', False)):
@@ -222,6 +261,31 @@ class RNAkinetV3(pl.LightningModule):
                      on_epoch=True, sync_dist=sync)
             total = total + loss
         return total
+
+    def group_adversary_loss(self, reversed_, y, runs, loss_type):
+        pos = y[:, 0] > 0.5
+        # run indices are per class: look each read up in its own class
+        groups = torch.empty_like(runs)
+        weights = torch.empty(len(runs), device=runs.device)
+        groups[pos] = self.group_of_pos[runs[pos]]
+        groups[~pos] = self.group_of_neg[runs[~pos]]
+        weights[pos] = self.group_weight_pos[groups[pos]]
+        weights[~pos] = self.group_weight_neg[groups[~pos]]
+        logits = self.adversary['group'](reversed_)
+        losses = torch.nn.functional.cross_entropy(logits, groups,
+                                                   reduction='none')
+        loss = (losses * weights).sum() / weights.sum()
+        acc = (((logits.argmax(dim=1) == groups).float() * weights).sum()
+               / weights.sum())
+        sync = loss_type == 'valid'
+        self.log(f'{loss_type}_adv_loss_group', loss, on_epoch=True,
+                 sync_dist=sync)
+        self.log(f'{loss_type}_adv_acc_group', acc, on_epoch=True,
+                 sync_dist=sync)
+        # chance level, for reading the accuracy
+        self.log('adv_chance_group', 1.0 / self.n_groups, on_epoch=True,
+                 sync_dist=sync)
+        return loss
 
     def configure_optimizers(self):
         optimizer = torch.optim.AdamW(params=self.parameters(), lr=self.lr,
