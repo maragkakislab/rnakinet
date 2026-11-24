@@ -1,6 +1,6 @@
 # RNAkinet
 
-RNAkinet detects reads labeled with a nucleoside analog (5-ethynyluridine, 5EU, or 4-thiouridine, 4SU; 4SU models also apply to 4-thiouracil, 4TU) directly from the raw nanopore sequencing signal. Furthermore, it offers tools to calculate transcript halflives.
+RNAkinet detects reads labeled with a nucleoside analog (5-ethynyluridine, 5EU, or 4-thiouridine, 4SU; 4SU models also apply to 4-thiouracil, 4TU) directly from the raw nanopore sequencing signal. Furthermore, it offers tools to calculate transcript and gene halflives and to compare RNA synthesis and decay rates between conditions.
 
 # Usage
 
@@ -36,49 +36,76 @@ Pass one or more POD5 files or directories via `--path`. Use `--model-name` to s
 Users who have trained their own RNAkinet models can use `--model-path` (must be used in conjunction with `--arch`) to run inference on custom models in place of `--model-name`.
 
 
-## Calculate transcript and gene halflives
+## RNA kinetics
+
+From the read predictions to half-lives per sample, and to synthesis and
+decay rates compared between conditions:
+
+1. `rnakinet-inference` (above): which reads are labeled.
+2. Align the reads to the transcriptome.
+3. `rnakinet-predict-halflives`, per sample: read counts, fraction labeled
+   and half-life per transcript and gene.
+4. `rnakinet-differential-kinetics`, all samples: synthesis and decay rates
+   per condition and their differences between two conditions.
+
+### Align the reads to the transcriptome
+
+Align the basecalled reads (e.g. from Dorado) to a transcriptome FASTA
+(cDNA sequences, e.g. Ensembl `*.cdna.all.fa`), for example:
 
 ```sh
-rnakinet-predict-halflives --predictions <predictions.csv> \
-    --transcriptome-bam <transcriptome_alignment.bam> --tl <labeling_time> \
-    --output-transcript <transcript_halflives.tsv> \
-    [--transcript-gene-table <transcript_gene.tsv> --output-gene <gene_halflives.tsv>]
+dorado aligner transcriptome.fa calls.bam | samtools sort -o transcriptome.bam
+samtools index transcriptome.bam
+# or, from FASTQ
+minimap2 -ax map-ont transcriptome.fa reads.fastq | samtools sort -o transcriptome.bam
 ```
 
-- `--predictions`: the output of `rnakinet-inference` (above).
-- `--transcriptome-bam`: the reads aligned to the transcriptome. Each read's
-  primary alignment is used; unmapped, secondary and supplementary
-  alignments are skipped.
-- `--tl`: the time, in hours, the cells were exposed to the analog (5EU or
-  4SU).
-- `--transcript-gene-table` (optional): a tab-separated table with a header
-  and columns `transcript` (ids as in the BAM) and `gene`, optionally
-  `gene_name`; other columns are ignored. Needed for `--output-gene`.
-- `--threshold` (optional): call a read labeled if its score is above this
-  value, instead of using the calls of the model (`mod_prediction`).
+Each read's primary alignment is used. The read ids must be those of the
+POD5 files that `rnakinet-inference` scored.
 
-The output tables are tab-separated, one row per transcript (or gene),
-with columns `transcript` (or `gene`), `gene` and `gene_name` (from the
-table, if given), `reads` - reads aligned to it, `reads_labeled` - reads
-called labeled, `fraction_labeled`, `mean_score` - the mean score of its
-reads, and `half_life` - the predicted halflife in hours,
--tl·ln(2)/ln(1 - fraction_labeled), empty when the fraction is 0 or 1.
-Gene rows pool the reads of all the gene's transcripts.
+For gene-level results, make a transcript-to-gene table from the
+annotation (GTF) of the same transcriptome:
 
-### Example
+```sh
+rnakinet-transcript-gene-table --gtf annotation.gtf.gz --output transcript_gene.tsv
+```
+
+Any tab-separated table with a header and columns `transcript` and `gene`
+(optionally `gene_name`) works. Transcript ids are matched as in the BAM
+and, failing that, without version suffix (`ENST00000456328.2` ->
+`ENST00000456328`).
+
+### Per sample: transcript and gene halflives
 
 ```sh
 rnakinet-predict-halflives --predictions preds.csv \
-    --transcriptome-bam alignments/experiment/transcriptome_alignment.bam \
-    --tl 2.0 --transcript-gene-table transcript_gene.tsv \
+    --transcriptome-bam transcriptome.bam --tl 2.0 \
+    --transcript-gene-table transcript_gene.tsv \
     --output-transcript transcript_halflives.tsv \
     --output-gene gene_halflives.tsv
 ```
 
-Note that the calculated halflives are the most reliable for transcripts
-and genes with high read count.
+- `--tl`: the time, in hours, the cells were exposed to the analog (5EU or
+  4SU).
+- `--transcript-gene-table` and `--output-gene` are optional.
+- `--threshold`: call a read labeled if its score is above this value,
+  instead of using the calls of the model (`mod_prediction`).
 
-The following plots show correlation of halflives computed from RNAkinet predictions with experimentaly measured halflives [1] as we increase read count requirement.
+The tables are tab-separated, one row per transcript (or gene):
+`transcript` (or `gene`), `gene` and `gene_name` (if known), `reads` -
+reads aligned to it, `reads_labeled` - reads called labeled,
+`fraction_labeled`, `mean_score` - the mean score of its reads, and
+`half_life` - in hours, -tl·ln(2)/ln(1 - fraction_labeled), assuming
+steady state; empty when the fraction is 0 or 1. Gene rows pool the reads
+of all the gene's transcripts.
+
+The command reports predicted reads without an alignment and aligned
+reads without a prediction. Score all reads of a sample if you compare
+expression or synthesis between samples: read counts include only
+predicted reads.
+
+Halflives are the most reliable for transcripts and genes with high read
+count. The following plots show correlation of halflives computed from RNAkinet predictions with experimentaly measured halflives [1] as we increase read count requirement.
 We recommend users to acknowledge this and put more confidence in halflife predictions for transcripts with high read count, and less confidence for transcripts with low read count.
 
 <img src="https://github.com/user-attachments/assets/b01b062a-1b64-4de4-b076-fb0c4ebb84e8" width="400" height="400">
@@ -86,39 +113,75 @@ We recommend users to acknowledge this and put more confidence in halflife predi
 
 [1] Eisen,T.J., Eichhorn,S.W., Subtelny,A.O., Lin,K.S., McGeary,S.E., Gupta,S. and Bartel,D.P. (2020) The Dynamics of Cytoplasmic mRNA Metabolism. Mol. Cell, 77, 786-799.e10.
 
-## Compare synthesis and decay rates between conditions
+### Several samples: compare conditions
+
+Write a tab-separated sample sheet, one row per sample:
+
+| sample | condition | path | tl |
+|---|---|---|---|
+| ctrl_1 | control | ctrl_1/gene_halflives.tsv | 2 |
+| ctrl_2 | control | ctrl_2/gene_halflives.tsv | 2 |
+| stress_1 | stress | stress_1/gene_halflives.tsv | 2 |
+| stress_2 | stress | stress_2/gene_halflives.tsv | 2 |
+
+with columns `sample`, `condition`, `path` (the sample's
+`rnakinet-predict-halflives` table; all transcript level or all gene
+level), and optionally `tl` (labeling time in hours; or give `--tl` for
+all samples) and `norm`, a factor the normalized read counts are
+multiplied by (e.g. cell counts per sample).
 
 ```sh
-rnakinet-differential-kinetics --samples samples.tsv --tl <labeling_time> \
-    --baseline <condition> --treatment <condition> \
+rnakinet-differential-kinetics --samples samples.tsv \
+    --baseline control --treatment stress \
     --output-rates rates.tsv --output-comparison comparison.tsv
 ```
-
-`--samples` is a tab-separated sample sheet with columns `sample`,
-`condition`, `path` (the sample's `rnakinet-predict-halflives` table, all
-transcript level or all gene level) and optionally `norm`, a per-sample
-factor the normalized read counts are multiplied by (e.g. cell counts).
-Samples of other conditions can be listed; they are used by DESeq2 only.
-Transcripts or genes with fewer than `--min-reads` reads (default 1) in
-any sample are left out.
 
 For each transcript or gene and sample, with p its fraction of reads
 labeled, the decay rate is -ln(1 - p)/tl and the synthesis rate is its
 DESeq2-normalized read count (times `norm`) times the decay rate.
+Transcripts or genes with fewer than `--min-reads` reads (default 1) in
+any sample are left out. Samples of other conditions in the sheet are
+used by DESeq2 only.
 
-- `--output-rates`: per transcript or gene and condition, the mean and SD
-  over the samples of the synthesis (`synthrate`, `sd_synth`) and decay
-  rates (`decayrate`, `sd_decayrate`).
-- `--output-comparison`: per transcript or gene, the mean rates in each
-  condition, the log2 fold change of the treatment over the baseline of
-  each rate (`log2fc_synth`, `log2fc_decayrate`), its variance and Wald
-  p-value (`p_*`, Benjamini-Hochberg adjusted `padj_*`), and the DESeq2
-  results for the read counts (`baseMean`, `log2FoldChange`, `lfcSE`,
-  `stat`, `pvalue`, `padj`).
+- `rates.tsv`: per transcript or gene and condition, the mean and SD over
+  the samples of the synthesis (`synthrate`, `sd_synth`) and decay rates
+  (`decayrate`, `sd_decayrate`).
+- `comparison.tsv`: per transcript or gene, the log2 fold change of each
+  rate, treatment over baseline (`log2fc_synth`, `log2fc_decayrate`), its
+  variance (`varlog2fc_*`), Wald p-value (`p_*`) and Benjamini-Hochberg
+  adjusted p-value (`padj_*`); the mean rates in each condition; and the
+  DESeq2 results for the read counts (`baseMean`, `log2FoldChange`,
+  `lfcSE`, `stat`, `pvalue`, `padj`).
 
-The variances are binomial, within each sample: differences between
+The rate variances are binomial, within each sample: differences between
 replicates do not enter the rate tests. Rates are left empty where all
 reads of a sample are labeled.
+
+### From Python
+
+The commands are thin wrappers around `rnakinet.kinetics`, which can be
+used directly, e.g. to apply your own statistics:
+
+```python
+from rnakinet import kinetics
+
+# per sample
+reads = kinetics.assign_reads(
+    kinetics.read_predictions('preds.csv'),
+    kinetics.read_alignments('transcriptome.bam'),
+    kinetics.read_transcript_gene_table('transcript_gene.tsv'))
+genes = kinetics.add_half_lives(kinetics.count_reads(reads, 'gene'), tl=2)
+
+# several samples: one long table, rates per sample, comparison
+long = kinetics.load_samples(kinetics.read_sample_sheet('samples.tsv'))
+long, expression = kinetics.expression_test(long, 'control', 'stress')
+rates = kinetics.sample_rates(long)
+comparison = kinetics.compare(rates, 'control', 'stress')
+```
+
+The rate functions (`decay_rate`, `half_life`, `synthesis_rate` and their
+variances) take arrays of fractions labeled, read counts and labeling
+times.
 
 # Model training
 

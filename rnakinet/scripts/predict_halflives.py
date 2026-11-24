@@ -1,9 +1,15 @@
-"""Transcript- and gene-level labeled fractions and half-lives from
-rnakinet-inference predictions and a transcriptome alignment."""
+"""Per-sample transcript- and gene-level read counts, fractions labeled
+and half-lives from rnakinet-inference predictions and a transcriptome
+alignment. The tables are also the input of
+rnakinet-differential-kinetics."""
 import argparse
 import sys
 
-from rnakinet.halflives import predict_halflives
+from rnakinet import kinetics
+
+
+def warn(message):
+    print(f'rnakinet-predict-halflives: {message}', file=sys.stderr)
 
 
 def main(argv=None):
@@ -18,8 +24,9 @@ def main(argv=None):
                              'to the analog (5EU or 4SU)')
     parser.add_argument('--transcript-gene-table',
                         help='tab-separated table with columns transcript '
-                             '(ids as in the BAM) and gene, optionally '
-                             'gene_name; needed for --output-gene')
+                             'and gene, optionally gene_name (e.g. from '
+                             'rnakinet-transcript-gene-table); needed for '
+                             '--output-gene')
     parser.add_argument('--threshold', type=float,
                         help='call a read labeled if its score is above '
                              'this (default: the calls of the model, '
@@ -32,23 +39,41 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.output_gene and not args.transcript_gene_table:
         parser.error('--output-gene needs --transcript-gene-table')
+    if args.tl <= 0:
+        parser.error('--tl must be positive')
 
-    transcripts, genes, counts = predict_halflives(
-        args.predictions, args.transcriptome_bam, args.tl,
-        transcript_gene_table=args.transcript_gene_table,
-        threshold=args.threshold)
+    predictions = kinetics.read_predictions(args.predictions,
+                                            args.threshold)
+    alignments = kinetics.read_alignments(args.transcriptome_bam)
+    table = (kinetics.read_transcript_gene_table(args.transcript_gene_table)
+             if args.transcript_gene_table else None)
+    reads = kinetics.assign_reads(predictions, alignments, table)
+    if reads.empty:
+        sys.exit('no predicted read has a primary alignment in '
+                 f'{args.transcriptome_bam}: check that the read ids match')
 
-    print(f"{counts['used']} of {counts['predicted']} predicted reads "
-          f"used; {counts['unaligned']} have no primary alignment",
-          file=sys.stderr)
-    if counts.get('no_gene'):
-        print(f"{counts['no_gene']} reads align to transcripts missing "
-              'from the transcript-gene table (left out of the gene '
-              'table)', file=sys.stderr)
+    n_aligned = alignments['read_id'].nunique()
+    without_prediction = n_aligned - len(reads)
+    print(f'{len(reads)} reads used: {len(predictions) - len(reads)} of '
+          f'{len(predictions)} predicted reads have no primary alignment, '
+          f'{without_prediction} of {n_aligned} aligned reads have no '
+          'prediction', file=sys.stderr)
+    if without_prediction > 0.05 * n_aligned:
+        warn('over 5% of the aligned reads have no prediction: read counts '
+             'cover only the predicted reads, so they understate '
+             'expression (rnakinet-differential-kinetics tests read '
+             'counts)')
+    if table is not None and reads['gene'].isna().any():
+        warn(f"{reads['gene'].isna().sum()} reads align to transcripts not "
+             'in the transcript-gene table (left out of the gene table)')
 
-    transcripts.to_csv(args.output_transcript, sep='\t', index=False)
+    kinetics.add_half_lives(kinetics.count_reads(reads, 'transcript'),
+                            args.tl).to_csv(args.output_transcript,
+                                            sep='\t', index=False)
     if args.output_gene:
-        genes.to_csv(args.output_gene, sep='\t', index=False)
+        kinetics.add_half_lives(kinetics.count_reads(reads, 'gene'),
+                                args.tl).to_csv(args.output_gene,
+                                                sep='\t', index=False)
 
 
 if __name__ == '__main__':

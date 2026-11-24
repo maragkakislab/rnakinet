@@ -22,7 +22,6 @@ Changes to the `rnakinet` Python package (the `rnakinet-inference` and
   0 for v1.0 and v2.0, unchanged).
 - Requires Python >= 3.10. Uses `lightning.pytorch` (Lightning >= 2.0)
   instead of `pytorch_lightning`. Tested on Python 3.10 to 3.14.
-
 - **Breaking:** `rnakinet-predict-halflives` writes tab-separated tables
   with `--output-transcript` (and `--output-gene`) instead of a csv with
   `--output`. Columns: `transcript`, `reads`, `reads_labeled`,
@@ -37,16 +36,24 @@ Changes to the `rnakinet` Python package (the `rnakinet-inference` and
   and `gene_name` columns in the transcript table.
 - `rnakinet-predict-halflives --threshold`: call reads labeled above a
   score instead of using the model's calls.
-- Python API: `rnakinet.halflives.predict_halflives`.
+- `rnakinet-predict-halflives` reports predicted reads without an
+  alignment and aligned reads without a prediction (warns above 5%: read
+  counts then understate expression).
 - `rnakinet-differential-kinetics`: synthesis and decay rates per condition
   and their log2 fold changes between two conditions (Wald test on
   delta-method binomial variances, Benjamini-Hochberg adjusted), with a
-  DESeq2 test of the read counts (pydeseq2, new dependency), from
-  `rnakinet-predict-halflives` tables of several samples. Python port of
-  the lab's R script, with the variance of the decay rate from the raw
-  read counts (normalized counts before) and rates left empty where all
-  reads of a sample are labeled. Python API:
-  `rnakinet.kinetics.differential_kinetics`.
+  DESeq2 test of the read counts (pydeseq2, new dependency), from the
+  `rnakinet-predict-halflives` tables of the samples in a sample sheet
+  (labeling time per sample or `--tl`). Python port of the lab's R
+  script, with the variance of the decay rate from the raw read counts
+  (normalized counts before) and rates left empty where all reads of a
+  sample are labeled.
+- `rnakinet-transcript-gene-table`: transcript-to-gene table from a GTF.
+  Transcript ids are matched to the table with and without version
+  suffix.
+- Python API `rnakinet.kinetics`: per-sample read assignment and counts,
+  rate functions with variances, and the multi-sample steps (sample sheet,
+  long table, DESeq2, rates, comparison) used by the commands.
 - `--read-ids`: predict only the reads listed in a file, read directly from
   the raw POD5 files; reports how many listed reads were found and stops if
   none are.
