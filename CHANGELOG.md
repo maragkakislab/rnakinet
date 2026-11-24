@@ -23,7 +23,21 @@ Changes to the `rnakinet` Python package (the `rnakinet-inference` and
 - Requires Python >= 3.10. Uses `lightning.pytorch` (Lightning >= 2.0)
   instead of `pytorch_lightning`. Tested on Python 3.10 to 3.14.
 
+- **Breaking:** `rnakinet-predict-halflives` writes tab-separated tables
+  with `--output-transcript` (and `--output-gene`) instead of a csv with
+  `--output`. Columns: `transcript`, `reads`, `reads_labeled`,
+  `fraction_labeled` (was `percentage_modified`), `mean_score`,
+  `half_life` (was `pred_t5`). Transcripts with a fraction of 0 or 1 are
+  kept, with an empty half-life (were dropped). Secondary alignments are
+  no longer counted (a read counted once per alignment before).
+
 ### Added
+- `rnakinet-predict-halflives --transcript-gene-table` and `--output-gene`:
+  gene-level table (reads of all a gene's transcripts pooled), and `gene`
+  and `gene_name` columns in the transcript table.
+- `rnakinet-predict-halflives --threshold`: call reads labeled above a
+  score instead of using the model's calls.
+- Python API: `rnakinet.halflives.predict_halflives`.
 - `--read-ids`: predict only the reads listed in a file, read directly from
   the raw POD5 files; reports how many listed reads were found and stops if
   none are.

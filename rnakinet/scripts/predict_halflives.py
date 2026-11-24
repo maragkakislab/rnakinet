@@ -1,57 +1,54 @@
+"""Transcript- and gene-level labeled fractions and half-lives from
+rnakinet-inference predictions and a transcriptome alignment."""
 import argparse
-import pandas as pd
-import pysam
-import pickle
-import numpy as np
 import sys
 
-def run(args):
-    bamfile = pysam.AlignmentFile(args.transcriptome_bam, 'rb')
-    read_to_transcript_data = [
-        {'read_id':read.query_name, 'transcript':read.reference_name} 
-        for read in bamfile 
-        if (not read.is_unmapped and not read.is_supplementary)
-    ]
-    bamfile.close()
-    read_to_transcript = pd.DataFrame(read_to_transcript_data)
-    
-    read_to_score = pd.read_csv(args.predictions)
-    # predictions from older versions used 5EU-specific column names
-    read_to_score = read_to_score.rename(
-        columns={'5eu_modified_prediction': 'mod_prediction'}
-    )
+from rnakinet.halflives import predict_halflives
 
-    read_transcript_score = read_to_score.merge(read_to_transcript, how='left', on='read_id')
-    read_transcript_score = read_transcript_score.dropna()
-    transcript_groups = read_transcript_score.groupby('transcript')
-    transcript_agg = transcript_groups['mod_prediction'].mean().reset_index()
-    transcript_agg = transcript_agg.rename(
-        columns={'mod_prediction': 'percentage_modified'}
-    )
-    transcript_agg['reads'] = transcript_groups.size().values
-    assert len(transcript_agg)>0, 'Empty transcript level prediction file, check if read ids in predictions also appear in the bam file'
-    
-    transcript_agg = add_predicted_halflifes(transcript_agg, tl=args.tl)
-    
-    transcript_agg.to_csv(args.output)
-    
-def add_predicted_halflifes(df, tl):
-    col = 'percentage_modified'
-    df['pred_t5'] = -tl * np.log(2) / np.log(1-df[col]) 
-    df = df.replace([np.inf, -np.inf], np.nan)
-    df = df[~df['pred_t5'].isna()]
-    return df
-    
-def main():
-    parser = argparse.ArgumentParser(description="Create a table of genes and their modification predictions stats")
-    parser.add_argument("--transcriptome-bam", help="transcriptome bam file path")
-    parser.add_argument("--predictions", help="predictions for individual reads")
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--predictions', required=True,
+                        help='rnakinet-inference output (csv)')
+    parser.add_argument('--transcriptome-bam', required=True,
+                        help='reads aligned to the transcriptome; each '
+                             "read's primary alignment is used")
     parser.add_argument('--tl', type=float, required=True,
-                        help='Labeling time in hours (exposure to 5EU or 4SU)')
-    parser.add_argument("--output", help="path to the transcript output table")
-    
-    args = parser.parse_args(sys.argv[1:])
-    run(args)
+                        help='labeling time: hours the cells were exposed '
+                             'to the analog (5EU or 4SU)')
+    parser.add_argument('--transcript-gene-table',
+                        help='tab-separated table with columns transcript '
+                             '(ids as in the BAM) and gene, optionally '
+                             'gene_name; needed for --output-gene')
+    parser.add_argument('--threshold', type=float,
+                        help='call a read labeled if its score is above '
+                             'this (default: the calls of the model, '
+                             'column mod_prediction)')
+    parser.add_argument('--output-transcript', required=True,
+                        help='transcript-level table (tsv)')
+    parser.add_argument('--output-gene',
+                        help='gene-level table (tsv); needs '
+                             '--transcript-gene-table')
+    args = parser.parse_args(argv)
+    if args.output_gene and not args.transcript_gene_table:
+        parser.error('--output-gene needs --transcript-gene-table')
+
+    transcripts, genes, counts = predict_halflives(
+        args.predictions, args.transcriptome_bam, args.tl,
+        transcript_gene_table=args.transcript_gene_table,
+        threshold=args.threshold)
+
+    print(f"{counts['used']} of {counts['predicted']} predicted reads "
+          f"used; {counts['unaligned']} have no primary alignment",
+          file=sys.stderr)
+    if counts.get('no_gene'):
+        print(f"{counts['no_gene']} reads align to transcripts missing "
+              'from the transcript-gene table (left out of the gene '
+              'table)', file=sys.stderr)
+
+    transcripts.to_csv(args.output_transcript, sep='\t', index=False)
+    if args.output_gene:
+        genes.to_csv(args.output_gene, sep='\t', index=False)
 
 
 if __name__ == '__main__':

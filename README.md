@@ -36,25 +36,47 @@ Pass one or more POD5 files or directories via `--path`. Use `--model-name` to s
 Users who have trained their own RNAkinet models can use `--model-path` (must be used in conjunction with `--arch`) to run inference on custom models in place of `--model-name`.
 
 
-## Calculate transcript halflives
+## Calculate transcript and gene halflives
 
 ```sh
-rnakinet-predict-halflives --transcriptome-bam <path_to_transcriptome_alignment.bam> --predictions <predictions_name.csv> --tl <experiment_tl> --output <halflives_name.csv>
+rnakinet-predict-halflives --predictions <predictions.csv> \
+    --transcriptome-bam <transcriptome_alignment.bam> --tl <labeling_time> \
+    --output-transcript <transcript_halflives.tsv> \
+    [--transcript-gene-table <transcript_gene.tsv> --output-gene <gene_halflives.tsv>]
 ```
 
-The `--tl` parameter is the duration for which the cells were exposed to the analog (5EU or 4SU) in hours
+- `--predictions`: the output of `rnakinet-inference` (above).
+- `--transcriptome-bam`: the reads aligned to the transcriptome. Each read's
+  primary alignment is used; unmapped, secondary and supplementary
+  alignments are skipped.
+- `--tl`: the time, in hours, the cells were exposed to the analog (5EU or
+  4SU).
+- `--transcript-gene-table` (optional): a tab-separated table with a header
+  and columns `transcript` (ids as in the BAM) and `gene`, optionally
+  `gene_name`; other columns are ignored. Needed for `--output-gene`.
+- `--threshold` (optional): call a read labeled if its score is above this
+  value, instead of using the calls of the model (`mod_prediction`).
 
-The `--predictions` parameter is the output file of the prediction step described above
-
-This creates a csv file with columns `transcript` - the transcript identifier from your BAM file, `reads` - the amount of reads available for the given transcript, `percentage_modified` - the percentage of reads of the given transcript that were predicted to be labeled, `pred_t5` - the predicted halflife of the given transcript
+The output tables are tab-separated, one row per transcript (or gene),
+with columns `transcript` (or `gene`), `gene` and `gene_name` (from the
+table, if given), `reads` - reads aligned to it, `reads_labeled` - reads
+called labeled, `fraction_labeled`, `mean_score` - the mean score of its
+reads, and `half_life` - the predicted halflife in hours,
+-tl·ln(2)/ln(1 - fraction_labeled), empty when the fraction is 0 or 1.
+Gene rows pool the reads of all the gene's transcripts.
 
 ### Example
 
 ```sh
-rnakinet-predict-halflives --transcriptome-bam alignments/experiment/transcriptome_alignment.bam --predictions preds.csv --tl 2.0 --output halflives.csv
+rnakinet-predict-halflives --predictions preds.csv \
+    --transcriptome-bam alignments/experiment/transcriptome_alignment.bam \
+    --tl 2.0 --transcript-gene-table transcript_gene.tsv \
+    --output-transcript transcript_halflives.tsv \
+    --output-gene gene_halflives.tsv
 ```
 
-Note that the calculated halflives `pred_t5` are the most reliable for transcripts with high read count. 
+Note that the calculated halflives are the most reliable for transcripts
+and genes with high read count.
 
 The following plots show correlation of halflives computed from RNAkinet predictions with experimentaly measured halflives [1] as we increase read count requirement.
 We recommend users to acknowledge this and put more confidence in halflife predictions for transcripts with high read count, and less confidence for transcripts with low read count.
