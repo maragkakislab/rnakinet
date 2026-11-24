@@ -185,3 +185,16 @@ def test_bh():
     adj = kinetics.bh(p)
     assert np.isnan(adj[1])
     assert adj[[0, 2, 3]].tolist() == pytest.approx([0.03, 0.04, 0.04])
+
+
+def test_norm_scales_size_factors(tmp_path):
+    """Doubling a condition's norm adds 1 to the log2 fold changes of
+    expression and synthesis, not decay."""
+    sheet = kinetics.read_sample_sheet(simulate(tmp_path, True))
+    _, plain = kinetics.differential_kinetics(sheet, 'b', 't', n_cpus=1)
+    sheet['norm'] = np.where(sheet['condition'] == 't', 2.0, 1.0)
+    _, scaled = kinetics.differential_kinetics(sheet, 'b', 't', n_cpus=1)
+    shift = lambda c: (scaled[c] - plain[c]).median()
+    assert shift('log2fc_synth') == pytest.approx(1, abs=1e-9)
+    assert shift('log2FoldChange') == pytest.approx(1, abs=0.02)
+    assert shift('log2fc_decayrate') == pytest.approx(0, abs=1e-12)

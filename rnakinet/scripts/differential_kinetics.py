@@ -13,8 +13,9 @@ def main(argv=None):
                              "condition, path (the sample's "
                              'rnakinet-predict-halflives table; all '
                              'transcript or all gene level), optionally tl '
-                             '(labeling time, hours) and norm (factor for '
-                             'the normalized read counts, e.g. cell counts)')
+                             '(labeling time, hours) and norm (relative '
+                             'library scaling that restores global '
+                             'differences, e.g. total RNA per cell)')
     parser.add_argument('--baseline', required=True,
                         help='baseline condition')
     parser.add_argument('--treatment', required=True,

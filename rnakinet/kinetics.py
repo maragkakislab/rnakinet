@@ -13,7 +13,8 @@ Three layers, each usable on its own:
        synthesis rate  s = N k,              var = N^2 var(k)
    Variances are binomial (delta method), within one sample.
 3. Several samples and two conditions: a long table of counts (one row
-   per sample and transcript or gene), DESeq2 normalization and test of
+   per sample and transcript or gene), DESeq2 normalization (size factors
+   divided by each sample's norm, e.g. total RNA per cell) and test of
    the read counts (pydeseq2), rates per sample and per condition, and
    the log2 ratio of the rates between two conditions (delta-method
    variance, Wald test, Benjamini-Hochberg adjustment). Replicate
@@ -202,9 +203,10 @@ def id_column(table):
 def read_sample_sheet(path):
     """Tab-separated sample sheet: columns sample, condition, path (the
     sample's rnakinet-predict-halflives table), optionally tl (labeling
-    time, hours) and norm (factor for the normalized read counts, e.g.
-    cell counts). Relative paths are relative to the working
-    directory."""
+    time, hours) and norm (relative scaling of the sample's library to
+    restore global differences, e.g. total RNA per cell; DESeq2 size
+    factors are divided by it). Relative paths are relative to the
+    working directory."""
     sheet = pd.read_csv(path, sep='\t', dtype={'sample': str,
                                                'condition': str,
                                                'path': str})
@@ -254,7 +256,10 @@ def load_samples(sheet, tl=None, min_reads=1):
 
 def expression_test(long, baseline, treatment, n_cpus=None):
     """DESeq2 (pydeseq2, design ~condition, all samples in `long`) on the
-    read counts of the ids present in every sample. Returns `long`
+    read counts of the ids present in every sample. Each sample's
+    median-of-ratios size factor is divided by its `norm`, so the
+    normalized counts (and the test) keep the global differences that
+    `norm` describes (e.g. total RNA per cell). Returns `long`
     restricted to those ids with a reads_normalized column, and the
     results of treatment vs baseline (baseMean, log2FoldChange, lfcSE,
     stat, pvalue, padj; indexed by id)."""
@@ -269,8 +274,13 @@ def expression_test(long, baseline, treatment, n_cpus=None):
         raise ValueError(f'no {level} has reads in every sample')
     metadata = (long[['sample', 'condition']].drop_duplicates()
                 .set_index('sample').loc[samples])
+    norm = (long[['sample', 'norm']].drop_duplicates('sample')
+            .set_index('sample')['norm'].loc[samples].to_numpy(float))
+    if (norm <= 0).any() or np.isnan(norm).any():
+        raise ValueError('norm must be positive')
     dds = DeseqDataSet(counts=counts, metadata=metadata,
                        design='~condition', quiet=True, n_cpus=n_cpus)
+    _scale_size_factors(dds, norm)
     dds.deseq2()
     stats = DeseqStats(dds, contrast=['condition', treatment, baseline],
                        quiet=True, n_cpus=n_cpus)
@@ -284,11 +294,25 @@ def expression_test(long, baseline, treatment, n_cpus=None):
     return long.merge(normed, on=['sample', level]), results
 
 
+def _scale_size_factors(dds, norm):
+    """Makes dds divide its fitted size factors by norm (one value per
+    sample), wherever pydeseq2 fits them."""
+    fit = dds.fit_size_factors
+
+    def fit_scaled(*args, **kwargs):
+        fit(*args, **kwargs)
+        size_factors = dds.obs['size_factors'].to_numpy() / norm
+        dds.obs['size_factors'] = size_factors
+        dds.layers['normed_counts'] = dds.X / size_factors[:, None]
+
+    dds.fit_size_factors = fit_scaled
+
+
 def sample_rates(long):
     """Adds per-sample fraction_labeled, decay_rate, var_decay_rate and
     half_life; with a reads_normalized column (expression_test) also
-    abundance (reads_normalized x norm), synthesis_rate and
-    var_synthesis_rate."""
+    abundance (= reads_normalized, which includes norm), synthesis_rate
+    and var_synthesis_rate."""
     out = long.copy()
     p = fraction_labeled(out['reads_labeled'], out['reads'])
     out['fraction_labeled'] = p
@@ -296,7 +320,7 @@ def sample_rates(long):
     out['var_decay_rate'] = decay_rate_variance(p, out['reads'], out['tl'])
     out['half_life'] = half_life(p, out['tl'])
     if 'reads_normalized' in out.columns:
-        out['abundance'] = out['reads_normalized'] * out['norm']
+        out['abundance'] = out['reads_normalized']
         out['synthesis_rate'] = synthesis_rate(p, out['abundance'],
                                                out['tl'])
         out['var_synthesis_rate'] = synthesis_rate_variance(

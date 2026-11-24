@@ -48,6 +48,9 @@ Changes to the `rnakinet` Python package (the `rnakinet-inference` and
   script, with the variance of the decay rate from the raw read counts
   (normalized counts before) and rates left empty where all reads of a
   sample are labeled.
+  A per-sample `norm` (e.g. total RNA per cell) divides the DESeq2 size
+  factors, so global differences carry into both the expression test and
+  the synthesis rates (the R script applied it to synthesis only).
 - `rnakinet-transcript-gene-table`: transcript-to-gene table from a GTF.
   Transcript ids are matched to the table with and without version
   suffix.
