@@ -40,14 +40,17 @@ Changes to the `rnakinet` Python package (the `rnakinet-inference` and
   alignment and aligned reads without a prediction (warns above 5%: read
   counts then understate expression).
 - `rnakinet-differential-kinetics`: synthesis and decay rates per condition
-  and their log2 fold changes between two conditions (Wald test on
-  delta-method binomial variances, Benjamini-Hochberg adjusted), with a
-  DESeq2 test of the read counts (pydeseq2, new dependency), from the
+  and their log2 fold changes between two conditions, with a DESeq2 test
+  of the read counts (pydeseq2, new dependency), from the
   `rnakinet-predict-halflives` tables of the samples in a sample sheet
-  (labeling time per sample or `--tl`). Python port of the lab's R
-  script, with the variance of the decay rate from the raw read counts
-  (normalized counts before) and rates left empty where all reads of a
-  sample are labeled.
+  (labeling time per sample or `--tl`). Decay: binomial GLM of the
+  labeled reads with a complementary log-log link (log fold change of the
+  decay rate), quasi-binomial dispersion from the replicates moderated
+  across genes, t-test. Synthesis: DESeq2 plus decay log2 fold change.
+  Replaces the lab's R script, whose binomial-only Wald tests ignored
+  replicate variation and read count noise (in simulations, 16-54% false
+  positives at p < 0.05 with replicate noise, 35% for synthesis without
+  it; the GLM stays near 5%).
   A per-sample `norm` (e.g. total RNA per cell) divides the DESeq2 size
   factors, so global differences carry into both the expression test and
   the synthesis rates (the R script applied it to synthesis only).

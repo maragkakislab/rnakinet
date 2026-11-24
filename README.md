@@ -133,9 +133,15 @@ rnakinet-differential-kinetics \
 
 `comparison.tsv`, per transcript or gene, treatment vs baseline:
 
-- `log2fc_synth`, `log2fc_decayrate`: log2 fold change of the mean rate.
-- `varlog2fc_*`, `p_*`, `padj_*`: its variance, Wald p-value and
-  Benjamini-Hochberg adjusted p-value.
+- `log2fc_decayrate`: log2 fold change of the decay rate, from a binomial
+  model of the labeled reads (complementary log-log link) with
+  replicate variation (dispersion moderated across genes).
+- `log2fc_synth`: log2 fold change of the synthesis rate, the DESeq2
+  fold change plus the decay fold change.
+- `varlog2fc_*`, `p_*`, `padj_*`: variance, p-value and
+  Benjamini-Hochberg adjusted p-value of each fold change.
+- `dispersion_decayrate`, `df_decayrate`: moderated dispersion and degrees
+  of freedom of the decay test.
 - `synth_*`, `decay_rate_*`: mean rates in each condition.
 - `baseMean`, `log2FoldChange`, `lfcSE`, `stat`, `pvalue`, `padj`: DESeq2
   test of the read counts.

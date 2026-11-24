@@ -195,6 +195,32 @@ def test_norm_scales_size_factors(tmp_path):
     sheet['norm'] = np.where(sheet['condition'] == 't', 2.0, 1.0)
     _, scaled = kinetics.differential_kinetics(sheet, 'b', 't', n_cpus=1)
     shift = lambda c: (scaled[c] - plain[c]).median()
-    assert shift('log2fc_synth') == pytest.approx(1, abs=1e-9)
+    assert shift('log2fc_synth') == pytest.approx(1, abs=0.02)
     assert shift('log2FoldChange') == pytest.approx(1, abs=0.02)
     assert shift('log2fc_decayrate') == pytest.approx(0, abs=1e-12)
+
+
+def test_decay_glm_recovers_fold_change():
+    """Exact expected counts, mixed labeling times: b1 = ln 2."""
+    k = np.array([[0.2], [0.05]])                     # per hour, 2 ids
+    tl = np.array([1.0, 2.0, 4.0, 1.0, 2.0, 4.0])
+    treated = np.array([0, 0, 0, 1, 1, 1])
+    rate = k * np.where(treated == 1, 2.0, 1.0)
+    n = np.full((2, 6), 1e6)
+    y = n * -np.expm1(-rate * tl)
+    b1, var, dispersion, ok = kinetics.fit_decay_glm(y, n, tl, treated)
+    assert ok.all()
+    assert b1 == pytest.approx([np.log(2)] * 2, rel=1e-6)
+    assert dispersion == pytest.approx([0, 0], abs=1e-6)
+
+
+def test_squeeze_var():
+    rng = np.random.default_rng(0)
+    df = 4
+    var = rng.chisquare(df, 5000) / df * 2.0          # sampling only
+    post, d0, s0 = kinetics.squeeze_var(var, df)
+    assert s0 == pytest.approx(2.0, rel=0.1)
+    assert d0 > 50 or np.isinf(d0)
+    spread = rng.lognormal(0, 1, 5000) * rng.chisquare(df, 5000) / df
+    post, d0, _ = kinetics.squeeze_var(spread, df)
+    assert np.isfinite(d0) and post.std() < spread.std()
