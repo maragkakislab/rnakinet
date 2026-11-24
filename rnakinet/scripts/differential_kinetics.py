@@ -1,5 +1,5 @@
 """Synthesis and decay rates per condition and their differences between
-two conditions, from the rnakinet-predict-halflives tables of several
+two conditions, from the rnakinet-sample-kinetics tables of several
 samples."""
 import argparse
 
@@ -11,7 +11,7 @@ def main(argv=None):
     parser.add_argument('--samples', required=True,
                         help='tab-separated sample sheet: columns sample, '
                              "condition, path (the sample's "
-                             'rnakinet-predict-halflives table; all '
+                             'rnakinet-sample-kinetics table; all '
                              'transcript or all gene level), optionally tl '
                              '(labeling time, hours) and norm (relative '
                              'library scaling that restores global '

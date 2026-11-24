@@ -1,8 +1,8 @@
-"""Transcript-to-gene table for rnakinet-predict-halflives from a GTF
+"""Transcript-to-gene table for rnakinet-sample-kinetics from a GTF
 (Ensembl, GENCODE or similar): columns transcript, gene, gene_name, one
 row per transcript. Transcript ids get their version appended when the
 GTF gives it separately (Ensembl transcript_version), as in Ensembl cDNA
-FASTA headers; rnakinet-predict-halflives also matches ids without
+FASTA headers; rnakinet-sample-kinetics also matches ids without
 versions."""
 import argparse
 import gzip

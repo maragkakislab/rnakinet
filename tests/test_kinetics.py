@@ -8,7 +8,7 @@ import pysam
 import pytest
 
 from rnakinet import kinetics
-from rnakinet.scripts import differential_kinetics, predict_halflives
+from rnakinet.scripts import differential_kinetics, sample_kinetics
 from rnakinet.scripts import transcript_gene_table
 
 
@@ -66,14 +66,16 @@ def test_counts(sample):
     # r7 not predicted
     assert sorted(reads['read_id']) == ['r1', 'r2', 'r3']
     assert (reads['gene'] == 'G1').all()
-    tx = kinetics.add_half_lives(kinetics.count_reads(reads), 2)
+    tx = kinetics.add_rates(kinetics.count_reads(reads), 2)
     assert list(tx.columns) == ['transcript', 'gene', 'gene_name', 'reads',
-                                'reads_labeled', 'fraction_labeled',
-                                'mean_score', 'half_life']
+                                'reads_labeled', 'mean_score',
+                                'fraction_labeled', 'decay_rate',
+                                'half_life']
+    assert tx['decay_rate'].iloc[0] == pytest.approx(np.log(2) / 2)
     assert tx['reads'].tolist() == [2, 1]
     assert tx['half_life'].iloc[0] == pytest.approx(2)
     assert np.isnan(tx['half_life'].iloc[1])
-    gene = kinetics.add_half_lives(kinetics.count_reads(reads, 'gene'), 2)
+    gene = kinetics.add_rates(kinetics.count_reads(reads, 'gene'), 2)
     assert gene[['gene', 'gene_name', 'reads', 'reads_labeled']].values \
         .tolist() == [['G1', 'A', 3, 2]]
 
@@ -91,8 +93,8 @@ def test_bad_table(sample):
         kinetics.read_transcript_gene_table(sample / 'bad.tsv')
 
 
-def test_predict_halflives_command(sample, capsys):
-    predict_halflives.main([
+def test_sample_kinetics_command(sample, capsys):
+    sample_kinetics.main([
         '--predictions', str(sample / 'p.csv'),
         '--transcriptome-bam', str(sample / 's.bam'), '--tl', '2',
         '--transcript-gene-table', str(sample / 't.tsv'),
@@ -103,7 +105,7 @@ def test_predict_halflives_command(sample, capsys):
     assert 'over 5%' in err          # r7: 1 of 4 aligned reads
     assert len(pd.read_csv(sample / 'g.tsv', sep='\t')) == 1
     with pytest.raises(SystemExit):
-        predict_halflives.main([
+        sample_kinetics.main([
             '--predictions', str(sample / 'p.csv'),
             '--transcriptome-bam', str(sample / 's.bam'), '--tl', '2',
             '--output-transcript', str(sample / 'x.tsv'),
@@ -155,12 +157,25 @@ def test_differential(tmp_path):
     rates, comparison = kinetics.differential_kinetics(sheet, 'b', 't',
                                                        n_cpus=1)
     # half-lives doubled in t: decay rate log2 fold change about -1
-    assert comparison['log2fc_decayrate'].median() == pytest.approx(
+    assert comparison['log2fc_decay_rate'].median() == pytest.approx(
         -1, abs=0.1)
-    assert {'synthrate', 'decayrate', 'sd_synth', 'sd_decayrate'} <= set(
-        rates.columns)
-    assert {'padj_synth', 'padj_decayrate', 'baseMean', 'padj',
-            'comparison'} <= set(comparison.columns)
+    assert list(rates.columns) == ['gene', 'condition', 'decay_rate',
+                                   'sd_decay_rate', 'half_life',
+                                   'synthesis_rate', 'sd_synthesis_rate']
+    assert list(comparison.columns[:2]) == ['gene', 'comparison']
+    for quantity in ('expression', 'decay_rate', 'synthesis_rate'):
+        for stat in ('log2fc', 'var_log2fc', 'p', 'padj'):
+            assert f'{stat}_{quantity}' in comparison.columns
+        if quantity != 'expression':
+            assert f'{quantity}_baseline' in comparison.columns
+    # model rates per condition match the fold change; half-lives too
+    ratio = (comparison['decay_rate_treatment']
+             / comparison['decay_rate_baseline'])
+    assert np.log2(ratio).to_numpy() == pytest.approx(
+        comparison['log2fc_decay_rate'].to_numpy(), nan_ok=True)
+    assert comparison['half_life_treatment'].to_numpy() == pytest.approx(
+        (np.log(2) / comparison['decay_rate_treatment']).to_numpy(),
+        nan_ok=True)
     assert len(rates) == 2 * len(comparison)
 
 
@@ -195,9 +210,9 @@ def test_norm_scales_size_factors(tmp_path):
     sheet['norm'] = np.where(sheet['condition'] == 't', 2.0, 1.0)
     _, scaled = kinetics.differential_kinetics(sheet, 'b', 't', n_cpus=1)
     shift = lambda c: (scaled[c] - plain[c]).median()
-    assert shift('log2fc_synth') == pytest.approx(1, abs=0.02)
-    assert shift('log2FoldChange') == pytest.approx(1, abs=0.02)
-    assert shift('log2fc_decayrate') == pytest.approx(0, abs=1e-12)
+    assert shift('log2fc_synthesis_rate') == pytest.approx(1, abs=0.02)
+    assert shift('log2fc_expression') == pytest.approx(1, abs=0.02)
+    assert shift('log2fc_decay_rate') == pytest.approx(0, abs=1e-12)
 
 
 def test_decay_glm_recovers_fold_change():
@@ -208,7 +223,9 @@ def test_decay_glm_recovers_fold_change():
     rate = k * np.where(treated == 1, 2.0, 1.0)
     n = np.full((2, 6), 1e6)
     y = n * -np.expm1(-rate * tl)
-    b1, var, dispersion, ok = kinetics.fit_decay_glm(y, n, tl, treated)
+    b0, b1, var, dispersion, ok = kinetics.fit_decay_glm(y, n, tl,
+                                                         treated)
+    assert np.exp(b0) == pytest.approx(k[:, 0], rel=1e-6)
     assert ok.all()
     assert b1 == pytest.approx([np.log(2)] * 2, rel=1e-6)
     assert dispersion == pytest.approx([0, 0], abs=1e-6)

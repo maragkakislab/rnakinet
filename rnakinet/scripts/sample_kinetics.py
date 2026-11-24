@@ -1,6 +1,6 @@
-"""Per-sample transcript- and gene-level read counts, fractions labeled
-and half-lives from rnakinet-inference predictions and a transcriptome
-alignment. The tables are also the input of
+"""Per-sample kinetics: transcript- and gene-level read counts,
+fractions labeled, decay rates and half-lives from rnakinet-inference
+predictions and a transcriptome alignment. The tables are the input of
 rnakinet-differential-kinetics."""
 import argparse
 import sys
@@ -9,7 +9,7 @@ from rnakinet import kinetics
 
 
 def warn(message):
-    print(f'rnakinet-predict-halflives: {message}', file=sys.stderr)
+    print(f'rnakinet-sample-kinetics: {message}', file=sys.stderr)
 
 
 def main(argv=None):
@@ -67,13 +67,13 @@ def main(argv=None):
         warn(f"{reads['gene'].isna().sum()} reads align to transcripts not "
              'in the transcript-gene table (left out of the gene table)')
 
-    kinetics.add_half_lives(kinetics.count_reads(reads, 'transcript'),
-                            args.tl).to_csv(args.output_transcript,
-                                            sep='\t', index=False)
+    kinetics.add_rates(kinetics.count_reads(reads, 'transcript'),
+                       args.tl).to_csv(args.output_transcript, sep='\t',
+                                       index=False)
     if args.output_gene:
-        kinetics.add_half_lives(kinetics.count_reads(reads, 'gene'),
-                                args.tl).to_csv(args.output_gene,
-                                                sep='\t', index=False)
+        kinetics.add_rates(kinetics.count_reads(reads, 'gene'),
+                           args.tl).to_csv(args.output_gene, sep='\t',
+                                           index=False)
 
 
 if __name__ == '__main__':

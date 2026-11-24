@@ -22,8 +22,8 @@ pip install rnakinet
 
 1. `rnakinet-inference`: score the reads of each sample.
 2. Align the reads to the transcriptome.
-3. `rnakinet-predict-halflives`: per sample, read counts, fraction labeled
-   and half-life per transcript and gene.
+3. `rnakinet-sample-kinetics`: per sample, read counts, fraction labeled,
+   decay rate and half-life per transcript and gene.
 4. `rnakinet-differential-kinetics`: across samples, synthesis and decay
    rates per condition and their differences between two conditions.
 
@@ -68,16 +68,16 @@ rnakinet-transcript-gene-table --gtf annotation.gtf.gz --output transcript_gene.
 Any tab-separated table with columns `transcript` and `gene` (optionally
 `gene_name`) works; transcript ids are matched with or without version.
 
-## 3. Half-lives per sample
+## 3. Kinetics per sample
 
 ```sh
-rnakinet-predict-halflives \
+rnakinet-sample-kinetics \
     --predictions preds.csv \
     --transcriptome-bam transcriptome.bam \
     --tl 2 \
     --transcript-gene-table transcript_gene.tsv \
-    --output-transcript transcript_halflives.tsv \
-    --output-gene gene_halflives.tsv
+    --output-transcript transcript_kinetics.tsv \
+    --output-gene gene_kinetics.tsv
 ```
 
 - `--tl`: labeling time in hours.
@@ -90,10 +90,11 @@ Output columns (one row per transcript or gene):
 - `transcript` or `gene`; `gene`, `gene_name` if known.
 - `reads`: number of reads aligned.
 - `reads_labeled`: number of reads called labeled.
-- `fraction_labeled`
 - `mean_score`
-- `half_life`: hours, -tl·ln(2)/ln(1 - fraction_labeled) at steady state;
-  empty if the fraction is 0 or 1.
+- `fraction_labeled`
+- `decay_rate`: per hour, -ln(1 - fraction_labeled)/tl at steady state;
+  empty if the fraction is 1.
+- `half_life`: hours, ln(2)/decay_rate; empty if the fraction is 0 or 1.
 
 ## 4. Compare conditions
 
@@ -101,10 +102,10 @@ Sample sheet (tab-separated):
 
 | sample | condition | path | tl |
 |---|---|---|---|
-| ctrl_1 | control | ctrl_1/gene_halflives.tsv | 2 |
-| ctrl_2 | control | ctrl_2/gene_halflives.tsv | 2 |
-| stress_1 | stress | stress_1/gene_halflives.tsv | 2 |
-| stress_2 | stress | stress_2/gene_halflives.tsv | 2 |
+| ctrl_1 | control | ctrl_1/gene_kinetics.tsv | 2 |
+| ctrl_2 | control | ctrl_2/gene_kinetics.tsv | 2 |
+| stress_1 | stress | stress_1/gene_kinetics.tsv | 2 |
+| stress_2 | stress | stress_2/gene_kinetics.tsv | 2 |
 
 - `sample`: the sample name.
 - `condition`: its condition.
@@ -128,23 +129,27 @@ rnakinet-differential-kinetics \
 
 `rates.tsv`, per transcript or gene and condition (long format):
 
-- `synthrate`, `sd_synth`: mean and SD of the synthesis rate.
-- `decayrate`, `sd_decayrate`: mean and SD of the decay rate.
+- `decay_rate`, `sd_decay_rate`: mean and SD of the samples' decay rates.
+- `half_life`: half-life of the mean decay rate.
+- `synthesis_rate`, `sd_synthesis_rate`: mean and SD of the samples'
+  synthesis rates.
 
 `comparison.tsv`, per transcript or gene, treatment vs baseline:
 
-- `log2fc_decayrate`: log2 fold change of the decay rate, from a binomial
-  model of the labeled reads (complementary log-log link) with
-  replicate variation (dispersion moderated across genes).
-- `log2fc_synth`: log2 fold change of the synthesis rate, the DESeq2
-  fold change plus the decay fold change.
-- `varlog2fc_*`, `p_*`, `padj_*`: variance, p-value and
-  Benjamini-Hochberg adjusted p-value of each fold change.
-- `dispersion_decayrate`, `df_decayrate`: moderated dispersion and degrees
-  of freedom of the decay test.
-- `synth_*`, `decay_rate_*`: mean rates in each condition.
-- `baseMean`, `log2FoldChange`, `lfcSE`, `stat`, `pvalue`, `padj`: DESeq2
-  test of the read counts.
+- `log2fc_*`, `var_log2fc_*`, `p_*`, `padj_*`: log2 fold change, its
+  variance, p-value and Benjamini-Hochberg adjusted p-value, for:
+  - `expression`: DESeq2 test of the read counts.
+  - `decay_rate`: binomial model of the labeled reads (complementary
+    log-log link) with replicate variation (dispersion moderated across
+    genes). Half-lives change by the inverse.
+  - `synthesis_rate`: expression plus decay rate fold change.
+- `expression_mean`, `expression_baseline`, `expression_treatment`: mean
+  normalized read counts, overall and per condition.
+- `decay_rate_*`, `half_life_*`: decay rate and half-life per condition,
+  from the model.
+- `synthesis_rate_*`: per condition, expression times decay rate.
+- `dispersion_decay_rate`, `df_decay_rate`: moderated dispersion and
+  degrees of freedom of the decay test.
 
 ## From Python
 
@@ -157,12 +162,12 @@ reads = kinetics.assign_reads(
     kinetics.read_predictions('preds.csv'),
     kinetics.read_alignments('transcriptome.bam'),
     kinetics.read_transcript_gene_table('transcript_gene.tsv'))
-genes = kinetics.add_half_lives(kinetics.count_reads(reads, 'gene'), tl=2)
+genes = kinetics.add_rates(kinetics.count_reads(reads, 'gene'), tl=2)
 
 long = kinetics.load_samples(kinetics.read_sample_sheet('samples.tsv'))
 long, expression = kinetics.expression_test(long, 'control', 'stress')
 rates = kinetics.sample_rates(long)
-comparison = kinetics.compare(rates, 'control', 'stress')
+comparison = kinetics.compare(rates, 'control', 'stress', expression)
 ```
 
 # Cite

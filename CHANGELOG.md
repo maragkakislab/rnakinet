@@ -1,14 +1,14 @@
 # Changelog
 
-Changes to the `rnakinet` Python package (the `rnakinet-inference` and
-`rnakinet-predict-halflives` commands and the packaged models).
+Changes to the `rnakinet` Python package (its commands, the
+`rnakinet.kinetics` API and the packaged models).
 
 ## [Unreleased]
 
 ### Changed
 - **Breaking:** the prediction table columns are now `mod_score` and
   `mod_prediction` (were `5eu_mod_score` and `5eu_modified_prediction`), as
-  models may detect 5EU or 4SU. `rnakinet-predict-halflives` still accepts
+  models may detect 5EU or 4SU. `rnakinet-sample-kinetics` still accepts
   tables with the old column names.
 - Padding is now determined by the model architecture, also for
   `--model-path`: v1.0 checkpoints are run on unpadded reads, as the
@@ -22,28 +22,33 @@ Changes to the `rnakinet` Python package (the `rnakinet-inference` and
   0 for v1.0 and v2.0, unchanged).
 - Requires Python >= 3.10. Uses `lightning.pytorch` (Lightning >= 2.0)
   instead of `pytorch_lightning`. Tested on Python 3.10 to 3.14.
-- **Breaking:** `rnakinet-predict-halflives` writes tab-separated tables
-  with `--output-transcript` (and `--output-gene`) instead of a csv with
+- **Breaking:** `rnakinet-predict-halflives` is now
+  `rnakinet-sample-kinetics`. It writes tab-separated tables with
+  `--output-transcript` (and `--output-gene`) instead of a csv with
   `--output`. Columns: `transcript`, `reads`, `reads_labeled`,
-  `fraction_labeled` (was `percentage_modified`), `mean_score`,
-  `half_life` (was `pred_t5`). Transcripts with a fraction of 0 or 1 are
-  kept, with an empty half-life (were dropped). Secondary alignments are
-  no longer counted (a read counted once per alignment before).
+  `mean_score`, `fraction_labeled` (was `percentage_modified`),
+  `decay_rate` (new), `half_life` (was `pred_t5`). Transcripts with a
+  fraction of 0 or 1 are kept, with empty rates (were dropped). Secondary
+  alignments are no longer counted (a read counted once per alignment
+  before).
 
 ### Added
-- `rnakinet-predict-halflives --transcript-gene-table` and `--output-gene`:
+- `rnakinet-sample-kinetics --transcript-gene-table` and `--output-gene`:
   gene-level table (reads of all a gene's transcripts pooled), and `gene`
   and `gene_name` columns in the transcript table.
-- `rnakinet-predict-halflives --threshold`: call reads labeled above a
+- `rnakinet-sample-kinetics --threshold`: call reads labeled above a
   score instead of using the model's calls.
-- `rnakinet-predict-halflives` reports predicted reads without an
+- `rnakinet-sample-kinetics` reports predicted reads without an
   alignment and aligned reads without a prediction (warns above 5%: read
   counts then understate expression).
 - `rnakinet-differential-kinetics`: synthesis and decay rates per condition
   and their log2 fold changes between two conditions, with a DESeq2 test
   of the read counts (pydeseq2, new dependency), from the
-  `rnakinet-predict-halflives` tables of the samples in a sample sheet
-  (labeling time per sample or `--tl`). Decay: binomial GLM of the
+  `rnakinet-sample-kinetics` tables of the samples in a sample sheet
+  (labeling time per sample or `--tl`). Outputs a rates table (decay
+  rate, half-life and synthesis rate per condition) and a comparison
+  table (fold changes, variances and p-values of expression, decay rate
+  and synthesis rate; rates and half-lives per condition). Decay: binomial GLM of the
   labeled reads with a complementary log-log link (log fold change of the
   decay rate), quasi-binomial dispersion from the replicates moderated
   across genes, t-test. Synthesis: DESeq2 plus decay log2 fold change.

@@ -5,7 +5,7 @@ Three layers, each usable on its own:
 1. Per sample: assign scored reads to transcripts (and genes) and count
    them.
        read_predictions, read_alignments, read_transcript_gene_table,
-       assign_reads, count_reads, add_half_lives
+       assign_reads, count_reads, add_rates
 2. Rates: plain functions of the fraction of reads labeled p, the
    labeling time tl (hours), the read count n and the abundance N.
        decay rate      k = -ln(1 - p) / tl,  var = p / (n tl^2 (1 - p))
@@ -136,16 +136,15 @@ def count_reads(reads, level='transcript'):
     return out[columns].reset_index()
 
 
-def add_half_lives(counts, tl):
-    """Adds fraction_labeled and half_life (hours) to a count table, for
-    a sample labeled for tl hours."""
+def add_rates(counts, tl):
+    """Adds fraction_labeled, decay_rate (per hour) and half_life (hours)
+    to a count table, for a sample labeled for tl hours."""
     out = counts.copy()
-    out['fraction_labeled'] = fraction_labeled(out['reads_labeled'],
-                                               out['reads'])
-    out['half_life'] = half_life(out['fraction_labeled'], tl)
-    columns = [c for c in out.columns
-               if c not in ('mean_score', 'fraction_labeled', 'half_life')]
-    return out[columns + ['fraction_labeled', 'mean_score', 'half_life']]
+    p = fraction_labeled(out['reads_labeled'], out['reads'])
+    out['fraction_labeled'] = p
+    out['decay_rate'] = decay_rate(p, tl)
+    out['half_life'] = half_life(p, tl)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -209,7 +208,7 @@ def id_column(table):
 
 def read_sample_sheet(path):
     """Tab-separated sample sheet: columns sample, condition, path (the
-    sample's rnakinet-predict-halflives table), optionally tl (labeling
+    sample's rnakinet-sample-kinetics table), optionally tl (labeling
     time, hours) and norm (relative scaling of the sample's library to
     restore global differences, e.g. total RNA per cell; DESeq2 size
     factors are divided by it). Relative paths are relative to the
@@ -336,23 +335,25 @@ def sample_rates(long):
 
 
 def condition_rates(rates, conditions=None):
-    """Mean and SD over the samples of each condition (all, or those
-    listed) of the synthesis (synthrate, sd_synth) and decay rates
-    (decayrate, sd_decayrate), per id. NaN where a sample's rate is
-    undefined."""
+    """Per id and condition (all, or those listed): mean and SD over the
+    samples of the decay rate (decay_rate, sd_decay_rate), the half-life
+    of the mean decay rate (half_life) and, if present, the synthesis
+    rate (synthesis_rate, sd_synthesis_rate). NaN where a sample's rate
+    is undefined."""
     level = id_column(rates)
     if conditions is not None:
         rates = rates[rates['condition'].isin(conditions)]
     keys = [rates[level], rates['condition']]
-    columns = {'decay_rate': ('decayrate', 'sd_decayrate')}
-    if 'synthesis_rate' in rates.columns:
-        columns = {'synthesis_rate': ('synthrate', 'sd_synth'), **columns}
+    values = ['decay_rate'] + (['synthesis_rate']
+                               if 'synthesis_rate' in rates.columns else [])
     out = []
-    for value, (mean_name, sd_name) in columns.items():
+    for value in values:
         g = rates[value].groupby(keys)
         undefined = rates[value].isna().groupby(keys).any()
-        out.append(g.mean().mask(undefined).rename(mean_name))
-        out.append(g.std().mask(undefined).rename(sd_name))
+        out.append(g.mean().mask(undefined).rename(value))
+        out.append(g.std().mask(undefined).rename(f'sd_{value}'))
+        if value == 'decay_rate':
+            out.append((np.log(2) / out[-2]).rename('half_life'))
     return pd.concat(out, axis=1).reset_index()
 
 
@@ -373,8 +374,9 @@ def fit_decay_glm(reads_labeled, reads, tl, treated, max_iter=50,
     """Binomial GLM with complementary log-log link, per row (id), of
     reads_labeled out of reads (arrays ids x samples): cloglog(p) =
     log(-ln(1 - p)) = b0 + b1 treated + log(tl), i.e. log decay rate =
-    b0 + b1 treated. Returns b1 (log fold change of the decay rate,
-    treated vs not), its binomial variance, the Pearson dispersion
+    b0 + b1 treated. Returns b0 (log decay rate, not treated), b1 (log
+    fold change of the decay rate, treated vs not), b1's binomial
+    variance, the Pearson dispersion
     (chi2 / (samples - 2); NaN with 2 samples) and a mask of the rows
     with a finite fit (each group has labeled and unlabeled reads)."""
     y = np.asarray(reads_labeled, dtype=float)
@@ -422,8 +424,9 @@ def fit_decay_glm(reads_labeled, reads, tl, treated, max_iter=50,
         chi2 = ((y - n * mu) ** 2 / (n * mu * (1 - mu))).sum(1)
     df = y.shape[1] - 2
     dispersion = chi2 / df if df > 0 else np.full(len(y), np.nan)
+    b0 = np.where(ok, b[:, 0], np.nan)
     b1 = np.where(ok, b[:, 1], np.nan)
-    return b1, np.where(ok, var_b1, np.nan), dispersion, ok
+    return b0, b1, np.where(ok, var_b1, np.nan), dispersion, ok
 
 
 def squeeze_var(var, df):
@@ -469,9 +472,10 @@ def decay_test(long, baseline, treatment):
     reads in all of them), with the binomial variance scaled by the
     Pearson dispersion moderated across ids (squeeze_var), and a t-test
     on samples - 2 + d0 degrees of freedom. With one sample per
-    condition the dispersion is 1 (binomial). Columns log2fc_decayrate,
-    varlog2fc_decayrate, df_decayrate, dispersion_decayrate,
-    p_decayrate."""
+    condition the dispersion is 1 (binomial). Columns log2fc_decay_rate,
+    var_log2fc_decay_rate, p_decay_rate, decay_rate_baseline and
+    decay_rate_treatment (the model's rates, read-weighted),
+    dispersion_decay_rate, df_decay_rate."""
     from scipy.stats import t as student_t
 
     level = id_column(long)
@@ -482,7 +486,7 @@ def decay_test(long, baseline, treatment):
     meta = (r[['sample', 'condition', 'tl']].drop_duplicates('sample')
             .set_index('sample').loc[samples])
     treated = (meta['condition'] == treatment).to_numpy()
-    b1, var_b1, dispersion, ok = fit_decay_glm(
+    b0, b1, var_b1, dispersion, ok = fit_decay_glm(
         wide['reads_labeled'].to_numpy(), wide['reads'].to_numpy(),
         meta['tl'].to_numpy(), treated)
     df = len(samples) - 2
@@ -498,11 +502,13 @@ def decay_test(long, baseline, treatment):
     var = var_b1 * dispersion / np.log(2) ** 2
     log2fc = b1 / np.log(2)
     p = 2 * student_t.sf(np.abs(log2fc / np.sqrt(var)), df_total)
-    out = pd.DataFrame({'log2fc_decayrate': log2fc,
-                        'varlog2fc_decayrate': var,
-                        'df_decayrate': df_total,
-                        'dispersion_decayrate': dispersion,
-                        'p_decayrate': p}, index=wide.index)
+    out = pd.DataFrame({'log2fc_decay_rate': log2fc,
+                        'var_log2fc_decay_rate': var,
+                        'p_decay_rate': p,
+                        'decay_rate_baseline': np.exp(b0),
+                        'decay_rate_treatment': np.exp(b0 + b1),
+                        'dispersion_decay_rate': dispersion,
+                        'df_decay_rate': df_total}, index=wide.index)
     return out
 
 
@@ -521,42 +527,68 @@ def bh(p):
                      index=order.index).reindex(p.index)
 
 
+def _expression(expression, long, level, baseline, treatment):
+    """DESeq2 results in this module's names, and the mean normalized
+    reads per condition."""
+    e = pd.DataFrame({
+        'log2fc_expression': expression['log2FoldChange'],
+        'var_log2fc_expression': expression['lfcSE'] ** 2,
+        'p_expression': expression['pvalue'],
+        'padj_expression': expression['padj'],
+        'expression_mean': expression['baseMean'],
+    })
+    for condition, name in ((baseline, 'baseline'),
+                            (treatment, 'treatment')):
+        c = long[long['condition'] == condition]
+        e[f'expression_{name}'] = c.groupby(level)['reads_normalized'] \
+            .mean()
+    return e
+
+
 def compare(rates, baseline, treatment, expression=None):
-    """Treatment vs baseline per id: decay_test on the read counts in
-    `rates` (from sample_rates); with the DESeq2 results of
-    expression_test, the synthesis log2 fold change = expression +
-    decay log2 fold change, variances added, Wald test with
-    Welch-Satterthwaite degrees of freedom. Also the mean rates per
-    condition and BH-adjusted p-values."""
+    """Treatment vs baseline per id.
+
+    Decay (decay_test on the read counts in `rates`, from sample_rates):
+    log2fc_decay_rate, var_log2fc_decay_rate, p_decay_rate,
+    padj_decay_rate, the model's decay rates and half-lives per
+    condition, dispersion_decay_rate, df_decay_rate.
+
+    With the DESeq2 results of expression_test (and synthesis rates in
+    `rates`), also expression (log2fc_expression, var_log2fc_expression,
+    p_expression, padj_expression, expression_mean and the mean
+    normalized reads per condition) and synthesis: log2fc_synthesis_rate
+    = log2fc_expression + log2fc_decay_rate, variances added, t-test with
+    Welch-Satterthwaite degrees of freedom; synthesis rate per condition
+    = mean normalized reads x the model's decay rate."""
     from scipy.stats import t as student_t
 
     level = id_column(rates)
     decay = decay_test(rates, baseline, treatment)
-    out = decay.copy()
-    out['padj_decayrate'] = bh(out['p_decayrate']).to_numpy()
-    mean_t, mean_b = _condition_means(rates, 'decay_rate', level,
-                                      treatment, baseline)
-    out['decay_rate_treatment'] = mean_t
-    out['decay_rate_baseline'] = mean_b
-    if expression is not None and 'synthesis_rate' in rates.columns:
-        e = expression.reindex(out.index)
-        var_e = e['lfcSE'] ** 2
-        var = var_e + out['varlog2fc_decayrate']
-        with np.errstate(divide='ignore', invalid='ignore'):
-            df = var ** 2 / (out['varlog2fc_decayrate'] ** 2
-                             / out['df_decayrate'])
-        synth = pd.DataFrame({
-            'log2fc_synth': e['log2FoldChange'] + out['log2fc_decayrate'],
-            'varlog2fc_synth': var,
-        })
-        synth['p_synth'] = 2 * student_t.sf(
-            np.abs(synth['log2fc_synth'] / np.sqrt(var)), df)
-        synth['padj_synth'] = bh(synth['p_synth']).to_numpy()
-        mean_t, mean_b = _condition_means(rates, 'synthesis_rate', level,
-                                          treatment, baseline)
-        synth['synth_treatment'] = mean_t
-        synth['synth_baseline'] = mean_b
-        out = synth.join(out)
+    decay.insert(3, 'padj_decay_rate', bh(decay['p_decay_rate']).to_numpy())
+    for name in ('baseline', 'treatment'):
+        decay[f'half_life_{name}'] = np.log(2) / decay[f'decay_rate_{name}']
+    if expression is None or 'synthesis_rate' not in rates.columns:
+        decay.index.name = level
+        return decay
+
+    e = _expression(expression, rates, level, baseline, treatment) \
+        .reindex(decay.index)
+    var = e['var_log2fc_expression'] + decay['var_log2fc_decay_rate']
+    with np.errstate(divide='ignore', invalid='ignore'):
+        df = var ** 2 / (decay['var_log2fc_decay_rate'] ** 2
+                         / decay['df_decay_rate'])
+    synthesis = pd.DataFrame(
+        {'log2fc_synthesis_rate': e['log2fc_expression']
+         + decay['log2fc_decay_rate'],
+         'var_log2fc_synthesis_rate': var}, index=decay.index)
+    synthesis['p_synthesis_rate'] = 2 * student_t.sf(
+        np.abs(synthesis['log2fc_synthesis_rate'] / np.sqrt(var)), df)
+    synthesis['padj_synthesis_rate'] = bh(
+        synthesis['p_synthesis_rate']).to_numpy()
+    for name in ('baseline', 'treatment'):
+        synthesis[f'synthesis_rate_{name}'] = (
+            e[f'expression_{name}'] * decay[f'decay_rate_{name}'])
+    out = e.join(decay).join(synthesis)
     out.index.name = level
     return out
 
@@ -565,8 +597,7 @@ def differential_kinetics(sheet, baseline, treatment, tl=None,
                           min_reads=1, n_cpus=None):
     """Sample sheet (read_sample_sheet) to a rates table (mean and SD of
     the rates per id, baseline and treatment) and a comparison table
-    (compare, with the DESeq2 results of the read counts and a
-    comparison column). DESeq2 uses all samples in the sheet; ids need
+    (compare, with a comparison column). DESeq2 uses all samples in the sheet; ids need
     min_reads reads in every sample."""
     for condition in (baseline, treatment):
         if condition not in set(sheet['condition']):
@@ -576,6 +607,6 @@ def differential_kinetics(sheet, baseline, treatment, tl=None,
     rates = sample_rates(long)
     table = condition_rates(rates, [baseline, treatment])
     comparison = compare(rates, baseline, treatment,
-                         expression).join(expression, how='inner')
-    comparison['comparison'] = f'{treatment}_vs_{baseline}'
-    return table, comparison.reset_index()
+                         expression).reset_index()
+    comparison.insert(1, 'comparison', f'{treatment}_vs_{baseline}')
+    return table, comparison
