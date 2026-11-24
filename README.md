@@ -86,6 +86,40 @@ We recommend users to acknowledge this and put more confidence in halflife predi
 
 [1] Eisen,T.J., Eichhorn,S.W., Subtelny,A.O., Lin,K.S., McGeary,S.E., Gupta,S. and Bartel,D.P. (2020) The Dynamics of Cytoplasmic mRNA Metabolism. Mol. Cell, 77, 786-799.e10.
 
+## Compare synthesis and decay rates between conditions
+
+```sh
+rnakinet-differential-kinetics --samples samples.tsv --tl <labeling_time> \
+    --baseline <condition> --treatment <condition> \
+    --output-rates rates.tsv --output-comparison comparison.tsv
+```
+
+`--samples` is a tab-separated sample sheet with columns `sample`,
+`condition`, `path` (the sample's `rnakinet-predict-halflives` table, all
+transcript level or all gene level) and optionally `norm`, a per-sample
+factor the normalized read counts are multiplied by (e.g. cell counts).
+Samples of other conditions can be listed; they are used by DESeq2 only.
+Transcripts or genes with fewer than `--min-reads` reads (default 1) in
+any sample are left out.
+
+For each transcript or gene and sample, with p its fraction of reads
+labeled, the decay rate is -ln(1 - p)/tl and the synthesis rate is its
+DESeq2-normalized read count (times `norm`) times the decay rate.
+
+- `--output-rates`: per transcript or gene and condition, the mean and SD
+  over the samples of the synthesis (`synthrate`, `sd_synth`) and decay
+  rates (`decayrate`, `sd_decayrate`).
+- `--output-comparison`: per transcript or gene, the mean rates in each
+  condition, the log2 fold change of the treatment over the baseline of
+  each rate (`log2fc_synth`, `log2fc_decayrate`), its variance and Wald
+  p-value (`p_*`, Benjamini-Hochberg adjusted `padj_*`), and the DESeq2
+  results for the read counts (`baseMean`, `log2FoldChange`, `lfcSE`,
+  `stat`, `pvalue`, `padj`).
+
+The variances are binomial, within each sample: differences between
+replicates do not enter the rate tests. Rates are left empty where all
+reads of a sample are labeled.
+
 # Model training
 
 The models are trained and evaluated with a separate Snakemake workflow,
