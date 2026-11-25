@@ -20,7 +20,8 @@ pip install rnakinet
 
 # Usage
 
-1. `rnakinet-inference`: score the reads of each sample.
+1. `rnakinet-call-reads`: score the reads of each sample and call them
+   labeled or unlabeled.
 2. Assign reads to transcripts or genes (your choice of tool, or
    `rnakinet-assign-reads` for a transcriptome alignment).
 3. `rnakinet-sample-kinetics`: per sample, read counts, fraction labeled,
@@ -31,7 +32,7 @@ pip install rnakinet
 ## 1. Predict labeled reads
 
 ```sh
-rnakinet-inference \
+rnakinet-call-reads \
     --path <pod5_file_or_directory> \
     --model-name <model> \
     --output preds.csv
@@ -39,7 +40,7 @@ rnakinet-inference \
 
 - `--path`: one or more POD5 files or directories.
 - `--model-name`: a packaged model, e.g. `r10_5EU_v2.0`
-  (`rnakinet-inference --help` lists them).
+  (`rnakinet-call-reads --help` lists them).
 
 A GPU is recommended. Output columns:
 

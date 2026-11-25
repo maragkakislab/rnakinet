@@ -172,7 +172,8 @@ def run(args):
 
 def main():
     parser = argparse.ArgumentParser(
-        description='Run prediction on POD5 files',
+        description='Score the reads in POD5 files and call them labeled '
+                    'or unlabeled',
         formatter_class=argparse.RawTextHelpFormatter,
     )
     parser.add_argument('--version', action='version', version=f'%(prog)s {version("rnakinet")}')
@@ -245,6 +246,14 @@ def main():
         parser.error('--model-path is required when using --arch')
 
     run(args)
+
+
+def inference_main():
+    """rnakinet-inference, the name of rnakinet-call-reads before 3.0."""
+    warnings.warn('rnakinet-inference is deprecated and will be removed in '
+                  'a future release; use rnakinet-call-reads', FutureWarning,
+                  stacklevel=2)
+    main()
 
 
 if __name__ == '__main__':

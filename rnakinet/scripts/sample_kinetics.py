@@ -1,5 +1,5 @@
 """Per-sample kinetics: read counts, fraction labeled, decay rate and
-half-life per feature (e.g. transcript or gene), from rnakinet-inference
+half-life per feature (e.g. transcript or gene), from rnakinet-call-reads
 predictions and a table assigning reads to features. The tables are the
 input of rnakinet-differential-kinetics."""
 import argparse
@@ -15,7 +15,7 @@ def warn(message):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--predictions', required=True,
-                        help='rnakinet-inference output (csv)')
+                        help='rnakinet-call-reads output (csv)')
     parser.add_argument('--assignments', required=True,
                         help='tab-separated table with a header: read_id '
                              'and one or more feature columns (e.g. '

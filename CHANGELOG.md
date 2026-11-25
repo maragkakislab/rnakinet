@@ -6,6 +6,8 @@ Changes to the `rnakinet` Python package (its commands, the
 ## [Unreleased]
 
 ### Changed
+- `rnakinet-inference` is now `rnakinet-call-reads`. The old name still
+  works, with a deprecation warning.
 - **Breaking:** the prediction table columns are now `mod_score` and
   `mod_prediction` (were `5eu_mod_score` and `5eu_modified_prediction`), as
   models may detect 5EU or 4SU. `rnakinet-sample-kinetics` still accepts

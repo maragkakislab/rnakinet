@@ -54,7 +54,7 @@ _RESERVED = {'mod_score', 'mod_prediction', 'reads', 'reads_labeled',
 # 1. Per sample
 
 def read_predictions(path, threshold=None):
-    """Read ids, scores and calls from rnakinet-inference output
+    """Read ids, scores and calls from rnakinet-call-reads output
     (columns read_id, mod_score, mod_prediction). With a threshold, a
     read is called labeled if its score is above it; otherwise the calls
     of the model that scored it are used."""
