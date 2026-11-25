@@ -2,10 +2,12 @@
 
 Three layers, each usable on its own:
 
-1. Per sample: assign scored reads to transcripts (and genes) and count
-   them.
-       read_predictions, read_alignments, read_transcript_gene_table,
-       assign_reads, count_reads, add_rates
+1. Per sample: count the scored reads per feature (transcript, gene or
+   any other) of a read assignment table (read_id plus feature columns).
+       read_predictions, read_assignments, count_reads, add_rates
+   Assignments from a transcriptome alignment and an annotation:
+       read_alignments, read_transcript_gene_table, read_gtf,
+       assign_genes
 2. Rates: plain functions of the fraction of reads labeled p, the
    labeling time tl (hours), the read count n and the abundance N.
        decay rate      k = -ln(1 - p) / tl,  var = p / (n tl^2 (1 - p))
@@ -13,7 +15,7 @@ Three layers, each usable on its own:
        synthesis rate  s = N k,              var = N^2 var(k)
    Variances are binomial (delta method), within one sample.
 3. Several samples and two conditions: a long table of counts (one row
-   per sample and transcript or gene), DESeq2 normalization (size factors
+   per sample and feature), DESeq2 normalization (size factors
    divided by each sample's norm, e.g. total RNA per cell) and test of
    the read counts (pydeseq2), rates per sample and per condition, and
    tests between two conditions:
@@ -42,6 +44,10 @@ import pandas as pd
 _OLD_COLUMNS = {'5eu_mod_score': 'mod_score',
                 '5eu_modified_prediction': 'mod_prediction'}
 _VERSION = re.compile(r'\.\d+$')
+# Columns of the prediction and kinetics tables (not feature names)
+_RESERVED = {'mod_score', 'mod_prediction', 'reads', 'reads_labeled',
+             'mean_score', 'fraction_labeled', 'decay_rate', 'half_life',
+             'sample', 'condition'}
 
 
 # ---------------------------------------------------------------------------
@@ -58,6 +64,61 @@ def read_predictions(path, threshold=None):
     preds['mod_prediction'] = preds['mod_prediction'].astype(bool)
     return preds[['read_id', 'mod_score', 'mod_prediction']]
 
+
+def read_assignments(path):
+    """Read assignment table: tab-separated with a header, column read_id
+    and one or more feature columns (e.g. transcript, gene, gene_name),
+    one row per read. Empty cells are reads without that feature."""
+    table = pd.read_csv(path, sep='\t', dtype=str)
+    if 'read_id' not in table.columns or len(table.columns) < 2:
+        raise ValueError(f'{path}: need a read_id column and at least one '
+                         'feature column')
+    duplicated = table['read_id'].duplicated()
+    if duplicated.any():
+        raise ValueError(f'{path}: {duplicated.sum()} read ids appear more '
+                         'than once; assign each read to one feature')
+    return table
+
+
+def count_reads(predictions, assignments, feature):
+    """Per value of the feature column of the assignments (e.g.
+    transcript or gene): reads, reads_labeled and mean_score of the
+    predicted reads assigned to it. Other assignment columns with one
+    value per feature (e.g. gene_name per gene) are kept."""
+    if feature not in assignments.columns or feature == 'read_id':
+        raise ValueError(f'no feature column {feature!r} in the '
+                         'assignments')
+    if feature in _RESERVED:
+        raise ValueError(f'{feature!r} is a column name of the output; '
+                         'rename the feature column')
+    others = [c for c in assignments.columns
+              if c not in _RESERVED and c not in ('read_id', feature)]
+    reads = predictions.merge(
+        assignments[['read_id', feature] + others].dropna(subset=[feature]),
+        on='read_id')
+    groups = reads.groupby(feature, sort=True)
+    out = groups.agg(reads=('mod_prediction', 'size'),
+                     reads_labeled=('mod_prediction', 'sum'),
+                     mean_score=('mod_score', 'mean'))
+    extra = [c for c in others if (groups[c].nunique() <= 1).all()]
+    for column in extra:
+        out[column] = groups[column].first()
+    return out[extra + ['reads', 'reads_labeled', 'mean_score']] \
+        .reset_index()
+
+
+def add_rates(counts, tl):
+    """Adds fraction_labeled, decay_rate (per hour) and half_life (hours)
+    to a count table, for a sample labeled for tl hours."""
+    out = counts.copy()
+    p = fraction_labeled(out['reads_labeled'], out['reads'])
+    out['fraction_labeled'] = p
+    out['decay_rate'] = decay_rate(p, tl)
+    out['half_life'] = half_life(p, tl)
+    return out
+
+
+# Assignments from a transcriptome alignment (rnakinet-assign-reads)
 
 def read_alignments(bam_path):
     """Transcript of each read (columns read_id, transcript) from its
@@ -85,65 +146,59 @@ def read_transcript_gene_table(path):
     return table[columns].drop_duplicates('transcript')
 
 
+def read_gtf(path):
+    """Transcript-to-gene table (transcript, gene, gene_name) from a GTF
+    (Ensembl, GENCODE or similar; optionally gzipped), from its transcript
+    and exon lines. Transcript ids get their version appended when the
+    GTF gives it separately (Ensembl transcript_version), as in Ensembl
+    cDNA FASTA headers."""
+    import gzip
+
+    attribute = re.compile(r'(\S+) "([^"]*)"')
+    opener = gzip.open if str(path).endswith('.gz') else open
+    rows, seen = [], set()
+    with opener(path, 'rt') as gtf:
+        for line in gtf:
+            if line.startswith('#'):
+                continue
+            fields = line.rstrip('\n').split('\t')
+            if len(fields) < 9 or fields[2] not in ('transcript', 'exon'):
+                continue
+            attrs = dict(attribute.findall(fields[8]))
+            transcript = attrs.get('transcript_id')
+            if not transcript or transcript in seen:
+                continue
+            seen.add(transcript)
+            version = attrs.get('transcript_version')
+            if version and not transcript.endswith(f'.{version}'):
+                transcript = f'{transcript}.{version}'
+            rows.append((transcript, attrs.get('gene_id', ''),
+                         attrs.get('gene_name', '')))
+    if not rows:
+        raise ValueError(f'{path}: no transcript_id attributes found')
+    return pd.DataFrame(rows, columns=['transcript', 'gene', 'gene_name'])
+
+
 def _base_id(identifier):
     """Transcript id without GENCODE '|' fields and version suffix."""
     return _VERSION.sub('', identifier.split('|', 1)[0])
 
 
-def assign_reads(predictions, alignments, transcript_gene_table=None):
-    """One row per read with a prediction and a primary alignment:
-    read_id, mod_score, mod_prediction, transcript and, with a
-    transcript-to-gene table, gene (and gene_name; NaN if not found).
-    Transcripts are looked up in the table as they are and, failing that,
-    without version suffix and GENCODE '|' fields, so a table from a GTF
-    matches versioned or unversioned ids."""
-    reads = predictions.merge(alignments, on='read_id', how='inner')
-    if transcript_gene_table is None:
-        return reads
+def assign_genes(alignments, transcript_gene_table):
+    """Adds gene (and gene_name) to read_alignments output; NaN for
+    transcripts not in the table. Transcripts are looked up as they are
+    and, failing that, without version suffix and GENCODE '|' fields, so
+    a table from a GTF matches versioned or unversioned ids."""
+    out = alignments.copy()
     table = transcript_gene_table
-    genes = table.set_index('transcript')
-    exact = reads['transcript'].map(genes['gene'])
+    exact = table.set_index('transcript')
     by_base = (table.assign(base=table['transcript'].map(_base_id))
                .drop_duplicates('base').set_index('base'))
-    base = reads['transcript'].map(_base_id)
-    reads['gene'] = exact.fillna(base.map(by_base['gene']))
-    if 'gene_name' in table.columns:
-        reads['gene_name'] = (reads['transcript'].map(genes['gene_name'])
-                              .fillna(base.map(by_base['gene_name'])))
-    return reads
-
-
-def count_reads(reads, level='transcript'):
-    """Per transcript or gene (level): reads, reads_labeled and
-    mean_score (and gene, gene_name where known), from assign_reads."""
-    if level not in ('transcript', 'gene'):
-        raise ValueError("level must be 'transcript' or 'gene'")
-    if level == 'gene':
-        if 'gene' not in reads.columns:
-            raise ValueError('gene level needs reads with a gene column '
-                             '(assign_reads with a transcript-gene table)')
-        reads = reads.dropna(subset=['gene'])
-    # descriptive columns, constant within a transcript (gene)
-    extra = [c for c in (('gene', 'gene_name') if level == 'transcript'
-                         else ('gene_name',)) if c in reads.columns]
-    groups = reads.groupby(level, sort=True)
-    out = groups.agg(reads=('mod_prediction', 'size'),
-                     reads_labeled=('mod_prediction', 'sum'),
-                     mean_score=('mod_score', 'mean'))
-    for column in extra:
-        out[column] = groups[column].first()
-    columns = extra + ['reads', 'reads_labeled', 'mean_score']
-    return out[columns].reset_index()
-
-
-def add_rates(counts, tl):
-    """Adds fraction_labeled, decay_rate (per hour) and half_life (hours)
-    to a count table, for a sample labeled for tl hours."""
-    out = counts.copy()
-    p = fraction_labeled(out['reads_labeled'], out['reads'])
-    out['fraction_labeled'] = p
-    out['decay_rate'] = decay_rate(p, tl)
-    out['half_life'] = half_life(p, tl)
+    base = out['transcript'].map(_base_id)
+    for column in ('gene', 'gene_name'):
+        if column in table.columns:
+            out[column] = (out['transcript'].map(exact[column])
+                           .fillna(base.map(by_base[column])))
     return out
 
 
@@ -199,11 +254,12 @@ def synthesis_rate_variance(p, reads, abundance, tl):
 # 3. Several samples
 
 def id_column(table):
-    """'transcript' for transcript tables, 'gene' for gene tables."""
-    for column in ('transcript', 'gene'):
-        if column in table.columns:
+    """The feature column (e.g. transcript or gene): the first column
+    other than sample and condition."""
+    for column in table.columns:
+        if column not in ('sample', 'condition'):
             return column
-    raise ValueError('table has neither a transcript nor a gene column')
+    raise ValueError('table has no feature column')
 
 
 def read_sample_sheet(path):
@@ -225,8 +281,8 @@ def read_sample_sheet(path):
 
 
 def load_samples(sheet, tl=None, min_reads=1):
-    """Long table of the sheet's samples: sample, condition, the id
-    column (transcript or gene; the same for all tables), reads,
+    """Long table of the sheet's samples: sample, condition, the feature
+    column (first column of the tables; the same for all), reads,
     reads_labeled, tl and norm (1 if not in the sheet). tl comes from the
     sheet's tl column, else from the argument. Rows with fewer than
     min_reads reads are dropped."""
@@ -235,9 +291,8 @@ def load_samples(sheet, tl=None, min_reads=1):
                          'sheet or the tl argument')
     tables, level = [], None
     for row in sheet.itertuples(index=False):
-        t = pd.read_csv(row.path, sep='\t',
-                        dtype={'transcript': str, 'gene': str})
-        column = id_column(t)
+        column = pd.read_csv(row.path, sep='\t', nrows=0).columns[0]
+        t = pd.read_csv(row.path, sep='\t', dtype={column: str})
         if level is None:
             level = column
         elif column != level:

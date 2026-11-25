@@ -1,7 +1,7 @@
-"""Per-sample kinetics: transcript- and gene-level read counts,
-fractions labeled, decay rates and half-lives from rnakinet-inference
-predictions and a transcriptome alignment. The tables are the input of
-rnakinet-differential-kinetics."""
+"""Per-sample kinetics: read counts, fraction labeled, decay rate and
+half-life per feature (e.g. transcript or gene), from rnakinet-inference
+predictions and a table assigning reads to features. The tables are the
+input of rnakinet-differential-kinetics."""
 import argparse
 import sys
 
@@ -16,64 +16,52 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--predictions', required=True,
                         help='rnakinet-inference output (csv)')
-    parser.add_argument('--transcriptome-bam', required=True,
-                        help='reads aligned to the transcriptome; each '
-                             "read's primary alignment is used")
+    parser.add_argument('--assignments', required=True,
+                        help='tab-separated table with a header: read_id '
+                             'and one or more feature columns (e.g. '
+                             'transcript, gene), one row per read; e.g. '
+                             'from rnakinet-assign-reads')
+    parser.add_argument('--feature', required=True,
+                        help='assignments column to count reads by (e.g. '
+                             'transcript or gene)')
     parser.add_argument('--tl', type=float, required=True,
                         help='labeling time: hours the cells were exposed '
                              'to the analog (5EU or 4SU)')
-    parser.add_argument('--transcript-gene-table',
-                        help='tab-separated table with columns transcript '
-                             'and gene, optionally gene_name (e.g. from '
-                             'rnakinet-transcript-gene-table); needed for '
-                             '--output-gene')
     parser.add_argument('--threshold', type=float,
                         help='call a read labeled if its score is above '
                              'this (default: the calls of the model, '
                              'column mod_prediction)')
-    parser.add_argument('--output-transcript', required=True,
-                        help='transcript-level table (tsv)')
-    parser.add_argument('--output-gene',
-                        help='gene-level table (tsv); needs '
-                             '--transcript-gene-table')
+    parser.add_argument('--output', required=True,
+                        help='kinetics table (tsv)')
     args = parser.parse_args(argv)
-    if args.output_gene and not args.transcript_gene_table:
-        parser.error('--output-gene needs --transcript-gene-table')
     if args.tl <= 0:
         parser.error('--tl must be positive')
 
     predictions = kinetics.read_predictions(args.predictions,
                                             args.threshold)
-    alignments = kinetics.read_alignments(args.transcriptome_bam)
-    table = (kinetics.read_transcript_gene_table(args.transcript_gene_table)
-             if args.transcript_gene_table else None)
-    reads = kinetics.assign_reads(predictions, alignments, table)
-    if reads.empty:
-        sys.exit('no predicted read has a primary alignment in '
-                 f'{args.transcriptome_bam}: check that the read ids match')
-
-    n_aligned = alignments['read_id'].nunique()
-    without_prediction = n_aligned - len(reads)
-    print(f'{len(reads)} reads used: {len(predictions) - len(reads)} of '
-          f'{len(predictions)} predicted reads have no primary alignment, '
-          f'{without_prediction} of {n_aligned} aligned reads have no '
-          'prediction', file=sys.stderr)
-    if without_prediction > 0.05 * n_aligned:
-        warn('over 5% of the aligned reads have no prediction: read counts '
-             'cover only the predicted reads, so they understate '
+    assignments = kinetics.read_assignments(args.assignments)
+    if args.feature not in assignments.columns:
+        parser.error(f'no column {args.feature!r} in {args.assignments}')
+    assigned = set(assignments.loc[assignments[args.feature].notna(),
+                                   'read_id'])
+    predicted = set(predictions['read_id'])
+    used = len(assigned & predicted)
+    if used == 0:
+        sys.exit(f'no predicted read has a {args.feature} in '
+                 f'{args.assignments}: check that the read ids match')
+    print(f'{used} reads used: {len(predicted) - used} of {len(predicted)} '
+          f'predicted reads have no {args.feature}, '
+          f'{len(assigned) - used} of {len(assigned)} assigned reads have '
+          'no prediction', file=sys.stderr)
+    if len(assigned) - used > 0.05 * len(assigned):
+        warn('over 5% of the assigned reads have no prediction: read '
+             'counts cover only the predicted reads, so they understate '
              'expression (rnakinet-differential-kinetics tests read '
              'counts)')
-    if table is not None and reads['gene'].isna().any():
-        warn(f"{reads['gene'].isna().sum()} reads align to transcripts not "
-             'in the transcript-gene table (left out of the gene table)')
 
-    kinetics.add_rates(kinetics.count_reads(reads, 'transcript'),
-                       args.tl).to_csv(args.output_transcript, sep='\t',
-                                       index=False)
-    if args.output_gene:
-        kinetics.add_rates(kinetics.count_reads(reads, 'gene'),
-                           args.tl).to_csv(args.output_gene, sep='\t',
-                                           index=False)
+    counts = kinetics.count_reads(predictions, assignments, args.feature)
+    kinetics.add_rates(counts, args.tl).to_csv(args.output, sep='\t',
+                                               index=False)
 
 
 if __name__ == '__main__':

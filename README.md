@@ -21,9 +21,10 @@ pip install rnakinet
 # Usage
 
 1. `rnakinet-inference`: score the reads of each sample.
-2. Align the reads to the transcriptome.
+2. Assign reads to transcripts or genes (your choice of tool, or
+   `rnakinet-assign-reads` for a transcriptome alignment).
 3. `rnakinet-sample-kinetics`: per sample, read counts, fraction labeled,
-   decay rate and half-life per transcript and gene.
+   decay rate and half-life per transcript or gene.
 4. `rnakinet-differential-kinetics`: across samples, synthesis and decay
    rates per condition and their differences between two conditions.
 
@@ -46,49 +47,69 @@ A GPU is recommended. Output columns:
 - `mod_score`: prediction score from 0 (unlabeled) to 1 (labeled).
 - `mod_prediction`: True if the read is called labeled.
 
-## 2. Align the reads to the transcriptome
+## 2. Assign reads to transcripts and genes
 
-Align the basecalled reads to a transcriptome (cDNA) FASTA, e.g.:
+To calculate kinetic rates a tab-separated table assigning each read to a 
+feature (e.g. gene or transcript) is needed:
+a `read_id` column and one or more feature columns, e.g.
+
+| read_id | transcript | gene | gene_name |
+|---|---|---|---|
+| 0a1b2c... | ENSMUST00000193812.2 | ENSMUSG00000102693 | 4933401J01Rik |
+
+One row per read; reads without a feature are left out or have an empty
+cell. Any tool that assigns reads works. For a transcriptome alignment,
+e.g.
 
 ```sh
 dorado aligner transcriptome.fa calls.bam | samtools sort -o transcriptome.bam
 samtools index transcriptome.bam
 ```
 
-or `minimap2 -ax map-ont transcriptome.fa reads.fastq`. Each read's
-primary alignment is used.
-
-For gene-level results, make a transcript-to-gene table from the matching
-annotation:
+`rnakinet-assign-reads` takes each read's primary alignment and, with the
+matching annotation, its gene:
 
 ```sh
-rnakinet-transcript-gene-table --gtf annotation.gtf.gz --output transcript_gene.tsv
+rnakinet-assign-reads \
+    --transcriptome-bam transcriptome.bam \
+    --gtf annotation.gtf.gz \
+    --output assignments.tsv
 ```
 
-Any tab-separated table with columns `transcript` and `gene` (optionally
-`gene_name`) works; transcript ids are matched with or without version.
+- `--gtf` or `--transcript-gene-table` (columns `transcript`, `gene`,
+  optionally `gene_name`): optional, for the gene columns. Transcript ids
+  are matched with or without version.
+
+For a genome alignment, e.g. featureCounts `-L -R CORE` gives each read's
+gene:
+
+```sh
+awk -v OFS='\t' 'BEGIN {print "read_id", "gene"}
+    $2 == "Assigned" {print $1, $4}' reads.bam.featureCounts > assignments.tsv
+```
 
 ## 3. Kinetics per sample
 
 ```sh
 rnakinet-sample-kinetics \
     --predictions preds.csv \
-    --transcriptome-bam transcriptome.bam \
+    --assignments assignments.tsv \
+    --feature gene \
     --tl 2 \
-    --transcript-gene-table transcript_gene.tsv \
-    --output-transcript transcript_kinetics.tsv \
-    --output-gene gene_kinetics.tsv
+    --output gene_kinetics.tsv
 ```
 
+- `--feature`: the assignments column to count reads by, e.g.
+  `transcript` or `gene`; run once per feature for several tables.
 - `--tl`: labeling time in hours.
-- `--transcript-gene-table`, `--output-gene`: optional, for the gene table.
 - `--threshold`: call reads labeled above this score instead of using the
   model's calls.
 
-Output columns (one row per transcript or gene):
+Output columns (one row per feature):
 
-- `transcript` or `gene`; `gene`, `gene_name` if known.
-- `reads`: number of reads aligned.
+- the feature, e.g. `gene`; other assignment columns with one value per
+  feature, e.g. `gene_name`.
+- `reads`: number of reads assigned.
 - `reads_labeled`: number of reads called labeled.
 - `mean_score`
 - `fraction_labeled`
@@ -109,7 +130,7 @@ Sample sheet (tab-separated):
 
 - `sample`: the sample name.
 - `condition`: its condition.
-- `path`: the sample's table from step 3 (all transcript or all gene tables).
+- `path`: the sample's table from step 3 (all of the same feature).
 - `tl` (optional): labeling time in hours; or `--tl` for all samples.
 - `norm` (optional): relative scaling of each library that restores global
   differences DESeq2 normalization removes, e.g. total RNA per cell when
@@ -127,14 +148,14 @@ rnakinet-differential-kinetics \
     --output-comparison comparison.tsv
 ```
 
-`rates.tsv`, per transcript or gene and condition (long format):
+`rates.tsv`, per feature and condition (long format):
 
 - `decay_rate`, `sd_decay_rate`: mean and SD of the samples' decay rates.
 - `half_life`: half-life of the mean decay rate.
 - `synthesis_rate`, `sd_synthesis_rate`: mean and SD of the samples'
   synthesis rates.
 
-`comparison.tsv`, per transcript or gene, treatment vs baseline:
+`comparison.tsv`, per feature, treatment vs baseline:
 
 - `log2fc_*`, `var_log2fc_*`, `p_*`, `padj_*`: log2 fold change, its
   variance, p-value and Benjamini-Hochberg adjusted p-value, for:
@@ -158,11 +179,10 @@ The commands wrap `rnakinet.kinetics`:
 ```python
 from rnakinet import kinetics
 
-reads = kinetics.assign_reads(
+counts = kinetics.count_reads(
     kinetics.read_predictions('preds.csv'),
-    kinetics.read_alignments('transcriptome.bam'),
-    kinetics.read_transcript_gene_table('transcript_gene.tsv'))
-genes = kinetics.add_rates(kinetics.count_reads(reads, 'gene'), tl=2)
+    kinetics.read_assignments('assignments.tsv'), 'gene')
+genes = kinetics.add_rates(counts, tl=2)
 
 long = kinetics.load_samples(kinetics.read_sample_sheet('samples.tsv'))
 long, expression = kinetics.expression_test(long, 'control', 'stress')

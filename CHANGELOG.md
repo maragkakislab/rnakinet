@@ -23,24 +23,27 @@ Changes to the `rnakinet` Python package (its commands, the
 - Requires Python >= 3.10. Uses `lightning.pytorch` (Lightning >= 2.0)
   instead of `pytorch_lightning`. Tested on Python 3.10 to 3.14.
 - **Breaking:** `rnakinet-predict-halflives` is now
-  `rnakinet-sample-kinetics`. It writes tab-separated tables with
-  `--output-transcript` (and `--output-gene`) instead of a csv with
-  `--output`. Columns: `transcript`, `reads`, `reads_labeled`,
+  `rnakinet-sample-kinetics`, and it takes a read assignment table
+  (`--assignments`: `read_id` and feature columns such as `transcript` or
+  `gene`, from any tool) and the column to count by (`--feature`) instead
+  of a transcriptome BAM. It writes one tab-separated table (`--output`)
+  instead of a csv. Columns: the feature, other assignment columns with
+  one value per feature (e.g. `gene_name`), `reads`, `reads_labeled`,
   `mean_score`, `fraction_labeled` (was `percentage_modified`),
-  `decay_rate` (new), `half_life` (was `pred_t5`). Transcripts with a
-  fraction of 0 or 1 are kept, with empty rates (were dropped). Secondary
-  alignments are no longer counted (a read counted once per alignment
-  before).
+  `decay_rate` (new), `half_life` (was `pred_t5`). Features with a
+  fraction of 0 or 1 are kept, with empty rates (were dropped).
 
 ### Added
-- `rnakinet-sample-kinetics --transcript-gene-table` and `--output-gene`:
-  gene-level table (reads of all a gene's transcripts pooled), and `gene`
-  and `gene_name` columns in the transcript table.
+- `rnakinet-assign-reads`: the read assignment table from a
+  transcriptome alignment (each read's primary alignment; secondary
+  alignments were counted before) and, with `--gtf` or
+  `--transcript-gene-table`, the genes (transcript ids matched with and
+  without version suffix).
 - `rnakinet-sample-kinetics --threshold`: call reads labeled above a
   score instead of using the model's calls.
 - `rnakinet-sample-kinetics` reports predicted reads without an
-  alignment and aligned reads without a prediction (warns above 5%: read
-  counts then understate expression).
+  assignment and assigned reads without a prediction (warns above 5%:
+  read counts then understate expression).
 - `rnakinet-differential-kinetics`: synthesis and decay rates per condition
   and their log2 fold changes between two conditions, with a DESeq2 test
   of the read counts (pydeseq2, new dependency), from the
@@ -59,12 +62,10 @@ Changes to the `rnakinet` Python package (its commands, the
   A per-sample `norm` (e.g. total RNA per cell) divides the DESeq2 size
   factors, so global differences carry into both the expression test and
   the synthesis rates (the R script applied it to synthesis only).
-- `rnakinet-transcript-gene-table`: transcript-to-gene table from a GTF.
-  Transcript ids are matched to the table with and without version
-  suffix.
-- Python API `rnakinet.kinetics`: per-sample read assignment and counts,
-  rate functions with variances, and the multi-sample steps (sample sheet,
-  long table, DESeq2, rates, comparison) used by the commands.
+- Python API `rnakinet.kinetics`: per-sample read counts (and read
+  assignment from a transcriptome alignment), rate functions with
+  variances, and the multi-sample steps (sample sheet, long table,
+  DESeq2, rates, comparison) used by the commands.
 - `--read-ids`: predict only the reads listed in a file, read directly from
   the raw POD5 files; reports how many listed reads were found and stops if
   none are.

@@ -8,8 +8,8 @@ import pysam
 import pytest
 
 from rnakinet import kinetics
-from rnakinet.scripts import differential_kinetics, sample_kinetics
-from rnakinet.scripts import transcript_gene_table
+from rnakinet.scripts import assign_reads, differential_kinetics
+from rnakinet.scripts import sample_kinetics
 
 
 def write_bam(path, reads):
@@ -57,16 +57,25 @@ def test_rate_functions():
     assert np.isnan(kinetics.fraction_labeled([1], [0])[0])
 
 
-def test_counts(sample):
-    reads = kinetics.assign_reads(
-        kinetics.read_predictions(sample / 'p.csv'),
+def test_assign_genes(sample):
+    reads = kinetics.assign_genes(
         kinetics.read_alignments(sample / 's.bam'),
         kinetics.read_transcript_gene_table(sample / 't.tsv'))
-    # r3's secondary, r4 supplementary only, r5 unmapped, r6 not aligned,
-    # r7 not predicted
-    assert sorted(reads['read_id']) == ['r1', 'r2', 'r3']
+    # r3's secondary, r4 supplementary only, r5 unmapped
+    assert sorted(reads['read_id']) == ['r1', 'r2', 'r3', 'r7']
+    assert list(reads.columns) == ['read_id', 'transcript', 'gene',
+                                   'gene_name']
     assert (reads['gene'] == 'G1').all()
-    tx = kinetics.add_rates(kinetics.count_reads(reads), 2)
+
+
+def test_counts(sample):
+    preds = kinetics.read_predictions(sample / 'p.csv')
+    reads = kinetics.assign_genes(
+        kinetics.read_alignments(sample / 's.bam'),
+        kinetics.read_transcript_gene_table(sample / 't.tsv'))
+    # r6 not assigned, r7 not predicted
+    tx = kinetics.add_rates(kinetics.count_reads(preds, reads,
+                                                 'transcript'), 2)
     assert list(tx.columns) == ['transcript', 'gene', 'gene_name', 'reads',
                                 'reads_labeled', 'mean_score',
                                 'fraction_labeled', 'decay_rate',
@@ -75,9 +84,30 @@ def test_counts(sample):
     assert tx['reads'].tolist() == [2, 1]
     assert tx['half_life'].iloc[0] == pytest.approx(2)
     assert np.isnan(tx['half_life'].iloc[1])
-    gene = kinetics.add_rates(kinetics.count_reads(reads, 'gene'), 2)
+    # transcript has two values for G1: not kept
+    gene = kinetics.add_rates(kinetics.count_reads(preds, reads, 'gene'), 2)
     assert gene[['gene', 'gene_name', 'reads', 'reads_labeled']].values \
         .tolist() == [['G1', 'A', 3, 2]]
+    with pytest.raises(ValueError, match='feature'):
+        kinetics.count_reads(preds, reads, 'exon')
+
+
+def test_any_feature(tmp_path):
+    preds = pd.DataFrame({'read_id': ['a', 'b', 'c', 'd'],
+                          'mod_score': [.9, .1, .8, .9],
+                          'mod_prediction': [True, False, True, True]})
+    # e.g. genes from featureCounts on a genome alignment; d unassigned
+    pd.DataFrame({'read_id': ['a', 'b', 'c', 'd'],
+                  'locus': ['L1', 'L1', 'L2', None]}).to_csv(
+        tmp_path / 'a.tsv', sep='\t', index=False)
+    assignments = kinetics.read_assignments(tmp_path / 'a.tsv')
+    counts = kinetics.count_reads(preds, assignments, 'locus')
+    assert counts.values.tolist() == [['L1', 2, 1, 0.5],
+                                      ['L2', 1, 1, 0.8]]
+    pd.DataFrame({'read_id': ['a', 'a'], 'gene': ['G1', 'G2']}).to_csv(
+        tmp_path / 'dup.tsv', sep='\t', index=False)
+    with pytest.raises(ValueError, match='more than once'):
+        kinetics.read_assignments(tmp_path / 'dup.tsv')
 
 
 def test_threshold(sample):
@@ -91,28 +121,33 @@ def test_bad_table(sample):
         sample / 'bad.tsv', sep='\t', index=False)
     with pytest.raises(ValueError, match='transcript'):
         kinetics.read_transcript_gene_table(sample / 'bad.tsv')
+    with pytest.raises(ValueError, match='read_id'):
+        kinetics.read_assignments(sample / 'bad.tsv')
 
 
-def test_sample_kinetics_command(sample, capsys):
-    sample_kinetics.main([
-        '--predictions', str(sample / 'p.csv'),
-        '--transcriptome-bam', str(sample / 's.bam'), '--tl', '2',
+def test_commands(sample, capsys):
+    assign_reads.main([
+        '--transcriptome-bam', str(sample / 's.bam'),
         '--transcript-gene-table', str(sample / 't.tsv'),
-        '--output-transcript', str(sample / 'tx.tsv'),
-        '--output-gene', str(sample / 'g.tsv')])
+        '--output', str(sample / 'a.tsv')])
+    for feature in ('transcript', 'gene'):
+        sample_kinetics.main([
+            '--predictions', str(sample / 'p.csv'),
+            '--assignments', str(sample / 'a.tsv'), '--feature', feature,
+            '--tl', '2', '--output', str(sample / f'{feature}.tsv')])
     err = capsys.readouterr().err
-    assert '3 reads used' in err and 'aligned reads have no' in err
-    assert 'over 5%' in err          # r7: 1 of 4 aligned reads
-    assert len(pd.read_csv(sample / 'g.tsv', sep='\t')) == 1
+    assert '3 reads used' in err and 'assigned reads have no' in err
+    assert 'over 5%' in err          # r7: 1 of 4 assigned reads
+    assert len(pd.read_csv(sample / 'gene.tsv', sep='\t')) == 1
+    assert len(pd.read_csv(sample / 'transcript.tsv', sep='\t')) == 2
     with pytest.raises(SystemExit):
         sample_kinetics.main([
             '--predictions', str(sample / 'p.csv'),
-            '--transcriptome-bam', str(sample / 's.bam'), '--tl', '2',
-            '--output-transcript', str(sample / 'x.tsv'),
-            '--output-gene', str(sample / 'y.tsv')])
+            '--assignments', str(sample / 'a.tsv'), '--feature', 'exon',
+            '--tl', '2', '--output', str(sample / 'x.tsv')])
 
 
-def test_gtf_table(tmp_path):
+def test_gtf(tmp_path):
     gtf = tmp_path / 'a.gtf.gz'
     with gzip.open(gtf, 'wt') as f:
         f.write('#!genome-build x\n')
@@ -124,9 +159,7 @@ def test_gtf_table(tmp_path):
                 'transcript_id "T1"; transcript_version "3";\n')
         f.write('1\tG\texon\t1\t9\t.\t+\t.\tgene_id "G2.1"; '
                 'transcript_id "T2.5"; gene_name "B";\n')
-    transcript_gene_table.main(['--gtf', str(gtf), '--output',
-                                str(tmp_path / 't.tsv')])
-    t = pd.read_csv(tmp_path / 't.tsv', sep='\t')
+    t = kinetics.read_gtf(gtf)
     assert t.values.tolist() == [['T1.3', 'G1', 'A'], ['T2.5', 'G2.1', 'B']]
 
 
