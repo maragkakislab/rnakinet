@@ -1,8 +1,11 @@
 """Per-sample kinetics: read counts, fraction labeled, decay rate and
 half-life per feature (e.g. transcript or gene), from rnakinet-call-reads
-predictions and a table assigning reads to features. The tables are the
-input of rnakinet-differential-kinetics."""
+predictions and a table assigning reads to features. With --reference,
+the labeled fraction is estimated from the read scores, calibrated for
+the run and for read length, instead of counting called reads. The
+tables are the input of rnakinet-differential-kinetics."""
 import argparse
+import json
 import sys
 
 from rnakinet import kinetics
@@ -31,11 +34,23 @@ def main(argv=None):
                         help='call a read labeled if its score is above '
                              'this (default: the calls of the model, '
                              'column mod_prediction)')
+    parser.add_argument('--reference',
+                        help="the scoring model's score reference (.npz, "
+                             'rnakinet-build-reference): estimate each '
+                             "feature's labeled fraction from its reads' "
+                             'scores, calibrated for this run and read '
+                             'length (needs signal_len in the predictions)')
+    parser.add_argument('--calibration-log',
+                        help='with --reference: write the run\'s fit '
+                             '(alpha, beta, labeled share per length bin) '
+                             'here (json)')
     parser.add_argument('--output', required=True,
                         help='kinetics table (tsv)')
     args = parser.parse_args(argv)
     if args.tl <= 0:
         parser.error('--tl must be positive')
+    if args.calibration_log and not args.reference:
+        parser.error('--calibration-log needs --reference')
 
     predictions = kinetics.read_predictions(args.predictions,
                                             args.threshold)
@@ -59,7 +74,28 @@ def main(argv=None):
              'expression (rnakinet-differential-kinetics tests read '
              'counts)')
 
-    counts = kinetics.count_reads(predictions, assignments, args.feature)
+    if args.reference:
+        from rnakinet import calibration
+
+        reference = calibration.Reference.load(args.reference)
+        try:
+            counts, fit = kinetics.calibrated_counts(
+                predictions, assignments, args.feature, reference)
+        except ValueError as error:
+            sys.exit(f'rnakinet-sample-kinetics: {error}')
+        print(f'calibration on {fit.reads} reads: alpha {fit.alpha:.3f}, '
+              f'beta {fit.beta:.3f}', file=sys.stderr)
+        if args.calibration_log:
+            with open(args.calibration_log, 'w') as handle:
+                json.dump({'reads': fit.reads, 'alpha': fit.alpha,
+                           'beta': fit.beta,
+                           'labeled_share': fit.omega.tolist(),
+                           'length_bin_edges':
+                               reference.edges[1:-1].tolist()},
+                          handle, indent=1)
+    else:
+        counts = kinetics.count_reads(predictions, assignments,
+                                      args.feature)
     kinetics.add_rates(counts, args.tl).to_csv(args.output, sep='\t',
                                                index=False)
 

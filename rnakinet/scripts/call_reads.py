@@ -106,7 +106,7 @@ def run(args):
         collate_fn=collate_variable if mode == 'variable' else None,
     )
 
-    id_to_pred = {}
+    id_to_pred, id_to_len = {}, {}
     with torch.no_grad():
         for batch in tqdm(dataloader):
             device = ('cuda' if torch.cuda.is_available()
@@ -118,10 +118,12 @@ def run(args):
                 inputs, ids = batch
                 outputs = model(inputs.to(device))
 
-            readid_probs = zip(ids['readid'], outputs.cpu().numpy())
-            for readid, probab in readid_probs:
+            readid_probs = zip(ids['readid'], outputs.cpu().numpy(),
+                               ids['signal_len'])
+            for readid, probab, length in readid_probs:
                 assert len(probab) == 1
                 id_to_pred[readid] = probab[0]
+                id_to_len[readid] = int(length)
 
     if not id_to_pred:
         upper = (f'--skip + --max-len = {args.skip + args.max_len}'
@@ -133,6 +135,9 @@ def run(args):
     df = pd.DataFrame({'read_id': list(id_to_pred),
                        'mod_score': list(id_to_pred.values())})
     df['mod_prediction'] = df['mod_score'] > args.threshold
+    # read length (signal samples), for the length-aware calibration of
+    # rnakinet-sample-kinetics --reference
+    df['signal_len'] = df['read_id'].map(id_to_len).astype('Int64')
     fraction_positive = (df['mod_prediction'].mean() if len(df)
                          else float('nan'))
     df.to_csv(args.output, index=False)

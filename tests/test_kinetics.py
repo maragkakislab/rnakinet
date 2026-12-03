@@ -78,8 +78,8 @@ def test_counts(sample):
                                                  'transcript'), 2)
     assert list(tx.columns) == ['transcript', 'gene', 'gene_name', 'reads',
                                 'reads_labeled', 'mean_score',
-                                'fraction_labeled', 'decay_rate',
-                                'half_life']
+                                'fraction_called', 'fraction_labeled',
+                                'decay_rate', 'half_life']
     assert tx['decay_rate'].iloc[0] == pytest.approx(np.log(2) / 2)
     assert tx['reads'].tolist() == [2, 1]
     assert tx['half_life'].iloc[0] == pytest.approx(2)

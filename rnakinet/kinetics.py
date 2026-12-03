@@ -5,6 +5,10 @@ Three layers, each usable on its own:
 1. Per sample: count the scored reads per feature (transcript, gene or
    any other) of a read assignment table (read_id plus feature columns).
        read_predictions, read_assignments, count_reads, add_rates
+   With a model's score reference (rnakinet.calibration), the labeled
+   fraction is estimated from the scores, calibrated for the run and
+   read length, with effective counts for the tests:
+       calibrated_counts
    Assignments from a transcriptome alignment and an annotation:
        read_alignments, read_transcript_gene_table, read_gtf,
        assign_genes
@@ -19,11 +23,11 @@ Three layers, each usable on its own:
    divided by each sample's norm, e.g. total RNA per cell) and test of
    the read counts (pydeseq2), rates per sample and per condition, and
    tests between two conditions:
-   - decay: binomial GLM of reads labeled out of reads with a
-     complementary log-log link and log(tl) offset, so the condition
-     coefficient is the log fold change of the decay rate; quasi-binomial
-     dispersion from the replicates, moderated across ids (empirical
-     Bayes), t-test.
+   - decay: binomial GLM of reads labeled out of reads (the effective
+     counts of calibrated tables) with a complementary log-log link and
+     log(tl) offset, so the condition coefficient is the log fold change
+     of the decay rate; quasi-binomial dispersion from the replicates,
+     moderated across ids (empirical Bayes), t-test.
    - synthesis (= abundance x decay rate): DESeq2 log2 fold change plus
      the decay log2 fold change, variances added.
    Benjamini-Hochberg adjusted. The decay GLM and decay_test can also be
@@ -45,24 +49,30 @@ _OLD_COLUMNS = {'5eu_mod_score': 'mod_score',
                 '5eu_modified_prediction': 'mod_prediction'}
 _VERSION = re.compile(r'\.\d+$')
 # Columns of the prediction and kinetics tables (not feature names)
-_RESERVED = {'mod_score', 'mod_prediction', 'reads', 'reads_labeled',
-             'mean_score', 'fraction_labeled', 'decay_rate', 'half_life',
-             'sample', 'condition'}
+_RESERVED = {'mod_score', 'mod_prediction', 'signal_len', 'reads',
+             'reads_labeled', 'mean_score', 'fraction_called',
+             'reads_effective', 'reads_labeled_effective',
+             'var_fraction_labeled', 'fraction_labeled', 'decay_rate',
+             'half_life', 'sample', 'condition'}
+_EFFECTIVE = ['reads_effective', 'reads_labeled_effective']
 
 
 # ---------------------------------------------------------------------------
 # 1. Per sample
 
 def read_predictions(path, threshold=None):
-    """Read ids, scores and calls from rnakinet-call-reads output
-    (columns read_id, mod_score, mod_prediction). With a threshold, a
-    read is called labeled if its score is above it; otherwise the calls
-    of the model that scored it are used."""
+    """Read ids, scores, calls and (if present) signal lengths from
+    rnakinet-call-reads output (columns read_id, mod_score,
+    mod_prediction, signal_len). With a threshold, a read is called
+    labeled if its score is above it; otherwise the calls of the model
+    that scored it are used."""
     preds = pd.read_csv(path).rename(columns=_OLD_COLUMNS)
     if threshold is not None:
         preds['mod_prediction'] = preds['mod_score'] > threshold
     preds['mod_prediction'] = preds['mod_prediction'].astype(bool)
-    return preds[['read_id', 'mod_score', 'mod_prediction']]
+    columns = ['read_id', 'mod_score', 'mod_prediction']
+    return preds[columns + (['signal_len'] if 'signal_len' in preds
+                            else [])]
 
 
 def read_assignments(path):
@@ -107,11 +117,53 @@ def count_reads(predictions, assignments, feature):
         .reset_index()
 
 
-def add_rates(counts, tl):
-    """Adds fraction_labeled, decay_rate (per hour) and half_life (hours)
-    to a count table, for a sample labeled for tl hours."""
+def calibrated_counts(predictions, assignments, feature, reference):
+    """count_reads plus the labeled fraction estimated from the scores
+    (rnakinet.calibration): the run's scores are fitted against the
+    model's reference on the predicted reads that have the feature, and
+    each feature's labeled fraction is the maximum likelihood estimate
+    from its reads. Adds reads_effective, reads_labeled_effective
+    (binomial counts with the estimate's variance) and
+    var_fraction_labeled. Needs signal_len in the predictions. Returns
+    the table and the run's calibration.RunFit."""
+    from rnakinet import calibration
+
+    if 'signal_len' not in predictions.columns:
+        raise ValueError('the predictions have no signal_len column: '
+                         'score the reads with rnakinet-call-reads >= 3.0')
+    counts = count_reads(predictions, assignments, feature)
+    reads = predictions.merge(
+        assignments[['read_id', feature]].dropna(subset=[feature]),
+        on='read_id')
+    fit = calibration.fit_run(reference, reads['mod_score'].to_numpy(),
+                              reads['signal_len'].to_numpy())
+    f0, f1 = calibration.read_densities(reference, fit,
+                                        reads['mod_score'].to_numpy(),
+                                        reads['signal_len'].to_numpy())
+    codes = pd.Categorical(reads[feature],
+                           categories=counts[feature]).codes
+    pi, var, n_eff, k_eff = calibration.feature_fractions(
+        f0, f1, codes, len(counts))
     out = counts.copy()
-    p = fraction_labeled(out['reads_labeled'], out['reads'])
+    out['reads_effective'] = n_eff
+    out['reads_labeled_effective'] = k_eff
+    out['var_fraction_labeled'] = var
+    return out, fit
+
+
+def add_rates(counts, tl):
+    """Adds fraction_called (reads called labeled / reads),
+    fraction_labeled (the calibrated estimate if the table has effective
+    counts, else fraction_called), decay_rate (per hour) and half_life
+    (hours) to a count table, for a sample labeled for tl hours."""
+    out = counts.copy()
+    out['fraction_called'] = fraction_labeled(out['reads_labeled'],
+                                              out['reads'])
+    if 'reads_effective' in out.columns:
+        p = fraction_labeled(out['reads_labeled_effective'],
+                             out['reads_effective'])
+    else:
+        p = out['fraction_called'].to_numpy()
     out['fraction_labeled'] = p
     out['decay_rate'] = decay_rate(p, tl)
     out['half_life'] = half_life(p, tl)
@@ -283,13 +335,15 @@ def read_sample_sheet(path):
 def load_samples(sheet, tl=None, min_reads=1):
     """Long table of the sheet's samples: sample, condition, the feature
     column (first column of the tables; the same for all), reads,
-    reads_labeled, tl and norm (1 if not in the sheet). tl comes from the
-    sheet's tl column, else from the argument. Rows with fewer than
-    min_reads reads are dropped."""
+    reads_labeled, reads_effective and reads_labeled_effective (the
+    calibrated tables' effective counts, else reads and reads_labeled),
+    tl and norm (1 if not in the sheet). tl comes from the sheet's tl
+    column, else from the argument. Rows with fewer than min_reads reads
+    are dropped. Calibrated and uncalibrated tables cannot be mixed."""
     if 'tl' not in sheet.columns and tl is None:
         raise ValueError('labeling time needed: a tl column in the sample '
                          'sheet or the tl argument')
-    tables, level = [], None
+    tables, level, calibrated = [], None, set()
     for row in sheet.itertuples(index=False):
         column = pd.read_csv(row.path, sep='\t', nrows=0).columns[0]
         t = pd.read_csv(row.path, sep='\t', dtype={column: str})
@@ -298,9 +352,17 @@ def load_samples(sheet, tl=None, min_reads=1):
         elif column != level:
             raise ValueError(f'{row.path}: a {column} table; the first '
                              f'table is a {level} table')
-        t = t.loc[t['reads'] >= min_reads, [level, 'reads',
-                                             'reads_labeled']]
+        calibrated.add('reads_effective' in t.columns)
+        if 'reads_effective' not in t.columns:
+            t['reads_effective'] = t['reads']
+            t['reads_labeled_effective'] = t['reads_labeled']
+        t = t.loc[t['reads'] >= min_reads,
+                  [level, 'reads', 'reads_labeled'] + _EFFECTIVE]
         tables.append(t.assign(sample=row.sample))
+    if len(calibrated) > 1:
+        raise ValueError('some tables are calibrated (reads_effective) '
+                         'and some are not: make all with or all without '
+                         'a score reference')
     long = pd.concat(tables, ignore_index=True)
     meta = sheet[['sample', 'condition']].copy()
     if 'tl' in sheet.columns:
@@ -311,8 +373,8 @@ def load_samples(sheet, tl=None, min_reads=1):
         raise ValueError('every sample needs a positive labeling time')
     meta['norm'] = sheet['norm'] if 'norm' in sheet.columns else 1.0
     long = long.merge(meta, on='sample')
-    return long[['sample', 'condition', level, 'reads', 'reads_labeled',
-                 'tl', 'norm']]
+    return long[['sample', 'condition', level, 'reads', 'reads_labeled']
+                + _EFFECTIVE + ['tl', 'norm']]
 
 
 def expression_test(long, baseline, treatment, n_cpus=None):
@@ -371,21 +433,23 @@ def _scale_size_factors(dds, norm):
 
 def sample_rates(long):
     """Adds per-sample fraction_labeled, decay_rate, var_decay_rate and
-    half_life; with a reads_normalized column (expression_test) also
-    abundance (= reads_normalized, which includes norm), synthesis_rate
-    and var_synthesis_rate."""
+    half_life, from the effective counts (load_samples); with a
+    reads_normalized column (expression_test) also abundance (=
+    reads_normalized, which includes norm), synthesis_rate and
+    var_synthesis_rate."""
     out = long.copy()
-    p = fraction_labeled(out['reads_labeled'], out['reads'])
+    n = out['reads_effective']
+    p = fraction_labeled(out['reads_labeled_effective'], n)
     out['fraction_labeled'] = p
     out['decay_rate'] = decay_rate(p, out['tl'])
-    out['var_decay_rate'] = decay_rate_variance(p, out['reads'], out['tl'])
+    out['var_decay_rate'] = decay_rate_variance(p, n, out['tl'])
     out['half_life'] = half_life(p, out['tl'])
     if 'reads_normalized' in out.columns:
         out['abundance'] = out['reads_normalized']
         out['synthesis_rate'] = synthesis_rate(p, out['abundance'],
                                                out['tl'])
         out['var_synthesis_rate'] = synthesis_rate_variance(
-            p, out['reads'], out['abundance'], out['tl'])
+            p, n, out['abundance'], out['tl'])
     return out
 
 
@@ -523,11 +587,12 @@ def _trigamma_inverse(x):
 
 def decay_test(long, baseline, treatment):
     """Per id: log2 fold change of the decay rate, treatment vs baseline,
-    from fit_decay_glm on the samples of the two conditions (ids with
-    reads in all of them), with the binomial variance scaled by the
-    Pearson dispersion moderated across ids (squeeze_var), and a t-test
-    on samples - 2 + d0 degrees of freedom. With one sample per
-    condition the dispersion is 1 (binomial). Columns log2fc_decay_rate,
+    from fit_decay_glm on the effective counts (load_samples) of the
+    samples of the two conditions (ids with reads in all of them), with
+    the binomial variance scaled by the Pearson dispersion moderated
+    across ids (squeeze_var), and a t-test on samples - 2 + d0 degrees of
+    freedom. With one sample per condition the dispersion is 1
+    (binomial). Columns log2fc_decay_rate,
     var_log2fc_decay_rate, p_decay_rate, decay_rate_baseline and
     decay_rate_treatment (the model's rates, read-weighted),
     dispersion_decay_rate, df_decay_rate."""
@@ -536,13 +601,14 @@ def decay_test(long, baseline, treatment):
     level = id_column(long)
     r = long[long['condition'].isin([baseline, treatment])]
     wide = r.pivot(index=level, columns='sample',
-                   values=['reads', 'reads_labeled']).dropna()
-    samples = wide['reads'].columns
+                   values=_EFFECTIVE).dropna()
+    samples = wide['reads_effective'].columns
     meta = (r[['sample', 'condition', 'tl']].drop_duplicates('sample')
             .set_index('sample').loc[samples])
     treated = (meta['condition'] == treatment).to_numpy()
     b0, b1, var_b1, dispersion, ok = fit_decay_glm(
-        wide['reads_labeled'].to_numpy(), wide['reads'].to_numpy(),
+        wide['reads_labeled_effective'].to_numpy(),
+        wide['reads_effective'].to_numpy(),
         meta['tl'].to_numpy(), treated)
     df = len(samples) - 2
     if df > 0:

@@ -36,6 +36,28 @@ Changes to the `rnakinet` Python package (its commands, the
   fraction of 0 or 1 are kept, with empty rates (were dropped).
 
 ### Added
+- Calibrated labeled fractions: `rnakinet-sample-kinetics --reference`
+  estimates each feature's labeled fraction from its reads' scores
+  instead of counting called reads. The run's score distribution is
+  fitted against the model's score reference (densities of unlabeled
+  and labeled read scores by read length), so the estimate corrects for
+  the run's false-positive rate and for read length without an
+  unlabeled control run. The share of reads called labeled compresses
+  differences between conditions, most for genes with short reads (in
+  benchmarks, 0.4-0.8 of a true log fold change, 0.1-0.5 for ribosomal
+  protein mRNAs; 0.93-1.02 calibrated). New columns
+  `var_fraction_labeled`, `reads_effective` and `reads_labeled_effective`
+  (binomial counts with the estimate's variance, used by the decay test
+  of `rnakinet-differential-kinetics`); `--calibration-log` writes the
+  run's fit. New module `rnakinet.calibration`.
+- `rnakinet-build-reference`: a model's score reference from the runs it
+  was trained on (labeled runs, each with an unlabeled run of the same
+  batch).
+- `rnakinet-call-reads` writes each read's length (`signal_len`, signal
+  samples).
+- `rnakinet-sample-kinetics` writes `fraction_called` (reads called
+  labeled / reads); `fraction_labeled` is the calibrated estimate with
+  `--reference` and equals `fraction_called` without.
 - `rnakinet-assign-reads`: the read assignment table from a
   transcriptome alignment (each read's primary alignment; secondary
   alignments were counted before) and, with `--gtf` or

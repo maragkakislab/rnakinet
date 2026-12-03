@@ -47,6 +47,8 @@ A GPU is recommended. Output columns:
 - `read_id`
 - `mod_score`: prediction score from 0 (unlabeled) to 1 (labeled).
 - `mod_prediction`: True if the read is called labeled.
+- `signal_len`: read length in signal samples (for `--reference` in
+  step 3).
 
 ## 2. Assign reads to transcripts and genes
 
@@ -105,6 +107,33 @@ rnakinet-sample-kinetics \
 - `--tl`: labeling time in hours.
 - `--threshold`: call reads labeled above this score instead of using the
   model's calls.
+- `--reference`: the scoring model's score reference (see below):
+  estimate the labeled fraction from the read scores, calibrated for the
+  run and for read length. `--calibration-log` writes the run's fit.
+
+### Calibrated labeled fractions (`--reference`)
+
+The share of reads called labeled is not the labeled fraction. Unlabeled
+reads are called labeled at a false-positive rate that differs between
+runs and is higher for short reads, and short labeled reads are missed
+more often. Ratios of called fractions between conditions are therefore
+compressed toward 1, most for genes with short reads.
+
+With `--reference`, the run's score distribution is fitted against the
+model's reference (score densities of unlabeled and labeled reads by
+read length, from the runs the model was trained on): a shift and a
+scale of the scores for the run and its labeled share per length bin.
+Each feature's labeled fraction is then the maximum likelihood estimate
+from its reads' scores. No unlabeled control run is needed. The fit uses
+the predicted reads that have the `--feature`, the reads whose fractions
+are estimated.
+
+A reference is made once per model with `rnakinet-build-reference`, from
+a table of its training runs (scored on reads the model did not train
+on): `run`, `kind` (`labeled` or `unlabeled`), `control` (for a labeled
+run, the unlabeled run of the same batch), `predictions`, and optionally
+`assignments` (only reads with a gene are used) and `lengths` (`read_id`,
+`signal_len`, for predictions without `signal_len`).
 
 Output columns (one row per feature):
 
@@ -113,7 +142,12 @@ Output columns (one row per feature):
 - `reads`: number of reads assigned.
 - `reads_labeled`: number of reads called labeled.
 - `mean_score`
-- `fraction_labeled`
+- `fraction_called`: reads_labeled / reads.
+- `fraction_labeled`: the calibrated estimate with `--reference`, else
+  fraction_called.
+- with `--reference`: `var_fraction_labeled` (its variance), and
+  `reads_effective` and `reads_labeled_effective` (binomial counts with
+  that variance; the decay test of step 4 uses them).
 - `decay_rate`: per hour, -ln(1 - fraction_labeled)/tl at steady state;
   empty if the fraction is 1.
 - `half_life`: hours, ln(2)/decay_rate; empty if the fraction is 0 or 1.
@@ -131,7 +165,8 @@ Sample sheet (tab-separated):
 
 - `sample`: the sample name.
 - `condition`: its condition.
-- `path`: the sample's table from step 3 (all of the same feature).
+- `path`: the sample's table from step 3 (all of the same feature, and
+  all with or all without `--reference`).
 - `tl` (optional): labeling time in hours; or `--tl` for all samples.
 - `norm` (optional): relative scaling of each library that restores global
   differences DESeq2 normalization removes, e.g. total RNA per cell when
@@ -162,8 +197,9 @@ rnakinet-differential-kinetics \
   variance, p-value and Benjamini-Hochberg adjusted p-value, for:
   - `expression`: DESeq2 test of the read counts.
   - `decay_rate`: binomial model of the labeled reads (complementary
-    log-log link) with replicate variation (dispersion moderated across
-    genes). Half-lives change by the inverse.
+    log-log link; the effective counts of calibrated tables) with
+    replicate variation (dispersion moderated across genes). Half-lives
+    change by the inverse.
   - `synthesis_rate`: expression plus decay rate fold change.
 - `expression_mean`, `expression_baseline`, `expression_treatment`: mean
   normalized read counts, overall and per condition.
@@ -184,6 +220,13 @@ counts = kinetics.count_reads(
     kinetics.read_predictions('preds.csv'),
     kinetics.read_assignments('assignments.tsv'), 'gene')
 genes = kinetics.add_rates(counts, tl=2)
+
+# calibrated (rnakinet.calibration)
+from rnakinet import calibration
+reference = calibration.Reference.load('reference.npz')
+counts, fit = kinetics.calibrated_counts(
+    kinetics.read_predictions('preds.csv'),
+    kinetics.read_assignments('assignments.tsv'), 'gene', reference)
 
 long = kinetics.load_samples(kinetics.read_sample_sheet('samples.tsv'))
 long, expression = kinetics.expression_test(long, 'control', 'stress')

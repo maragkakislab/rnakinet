@@ -456,6 +456,8 @@ class InferenceDataset(IterableDataset):
                         identifier = {
                             'file': str(pod5_file),
                             'readid': str(read.read_id),
+                            # the whole read's samples, before --skip
+                            'signal_len': int(read.num_samples),
                         }
                         if self.pad_reads:
                             yield pad_read_with_zeros(x.reshape(-1, 1).swapaxes(0, 1), max_len=self.max_len), identifier
