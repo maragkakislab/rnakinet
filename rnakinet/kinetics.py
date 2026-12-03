@@ -1,14 +1,15 @@
-"""RNA kinetics from RNAkinet read predictions.
+"""RNA kinetics from RNAkinet read scores.
 
 Three layers, each usable on its own:
 
-1. Per sample: count the scored reads per feature (transcript, gene or
-   any other) of a read assignment table (read_id plus feature columns).
-       read_predictions, read_assignments, count_reads, add_rates
-   With a model's score reference (rnakinet.calibration), the labeled
-   fraction is estimated from the scores, calibrated for the run and
-   read length, with effective counts for the tests:
-       calibrated_counts
+1. Per sample: the read table (scores joined with a read assignment
+   table: read_id plus feature columns such as transcript or gene),
+   calibrated per read by rnakinet.calibration (llr), and counted per
+   feature, with each feature's labeled fraction estimated from its
+   reads' llr (effective counts for the tests), or from the reads
+   called labeled without calibration.
+       read_predictions, read_assignments, annotate_reads, read_reads,
+       count_reads, add_rates
    Assignments from a transcriptome alignment and an annotation:
        read_alignments, read_transcript_gene_table, read_gtf,
        assign_genes
@@ -44,35 +45,36 @@ import re
 import numpy as np
 import pandas as pd
 
-# Prediction columns of rnakinet < 3
-_OLD_COLUMNS = {'5eu_mod_score': 'mod_score',
-                '5eu_modified_prediction': 'mod_prediction'}
+# Score column of rnakinet < 3
+_OLD_COLUMNS = {'5eu_mod_score': 'mod_score'}
 _VERSION = re.compile(r'\.\d+$')
-# Columns of the prediction and kinetics tables (not feature names)
-_RESERVED = {'mod_score', 'mod_prediction', 'signal_len', 'reads',
-             'reads_labeled', 'mean_score', 'fraction_called',
-             'reads_effective', 'reads_labeled_effective',
-             'var_fraction_labeled', 'fraction_labeled', 'decay_rate',
-             'half_life', 'sample', 'condition'}
+# A read is called labeled above this score (fraction_called and
+# uncalibrated fractions)
+THRESHOLD = 0.5
+# Columns of the read and kinetics tables (not feature names)
+_READ_COLUMNS = ['mod_score', 'signal_len', 'assigned', 'llr']
+_RESERVED = {'read_id', 'mod_score', 'mod_prediction', 'signal_len',
+             'assigned', 'llr', 'reads', 'reads_labeled', 'mean_score',
+             'fraction_called', 'reads_effective',
+             'reads_labeled_effective', 'var_fraction_labeled',
+             'fraction_labeled', 'decay_rate', 'half_life', 'sample',
+             'condition'}
 _EFFECTIVE = ['reads_effective', 'reads_labeled_effective']
 
 
 # ---------------------------------------------------------------------------
 # 1. Per sample
 
-def read_predictions(path, threshold=None):
-    """Read ids, scores, calls and (if present) signal lengths from
-    rnakinet-call-reads output (columns read_id, mod_score,
-    mod_prediction, signal_len). With a threshold, a read is called
-    labeled if its score is above it; otherwise the calls of the model
-    that scored it are used."""
+def read_predictions(path):
+    """Read ids, scores and (if present) signal lengths from
+    rnakinet-score-reads output (columns read_id, mod_score, signal_len;
+    older tables' calls are ignored)."""
     preds = pd.read_csv(path).rename(columns=_OLD_COLUMNS)
-    if threshold is not None:
-        preds['mod_prediction'] = preds['mod_score'] > threshold
-    preds['mod_prediction'] = preds['mod_prediction'].astype(bool)
-    columns = ['read_id', 'mod_score', 'mod_prediction']
-    return preds[columns + (['signal_len'] if 'signal_len' in preds
-                            else [])]
+    missing = {'read_id', 'mod_score'} - set(preds.columns)
+    if missing:
+        raise ValueError(f'{path}: missing column(s) {sorted(missing)}')
+    return preds[['read_id', 'mod_score']
+                 + (['signal_len'] if 'signal_len' in preds else [])]
 
 
 def read_assignments(path):
@@ -87,68 +89,88 @@ def read_assignments(path):
     if duplicated.any():
         raise ValueError(f'{path}: {duplicated.sum()} read ids appear more '
                          'than once; assign each read to one feature')
+    reserved = _RESERVED.intersection(table.columns) - {'read_id'}
+    if reserved:
+        raise ValueError(f'{path}: column(s) {sorted(reserved)} are used '
+                         'by rnakinet; rename them')
     return table
 
 
-def count_reads(predictions, assignments, feature):
-    """Per value of the feature column of the assignments (e.g.
-    transcript or gene): reads, reads_labeled and mean_score of the
-    predicted reads assigned to it. Other assignment columns with one
-    value per feature (e.g. gene_name per gene) are kept."""
-    if feature not in assignments.columns or feature == 'read_id':
-        raise ValueError(f'no feature column {feature!r} in the '
-                         'assignments')
-    if feature in _RESERVED:
-        raise ValueError(f'{feature!r} is a column name of the output; '
-                         'rename the feature column')
-    others = [c for c in assignments.columns
-              if c not in _RESERVED and c not in ('read_id', feature)]
-    reads = predictions.merge(
-        assignments[['read_id', feature] + others].dropna(subset=[feature]),
-        on='read_id')
+def annotate_reads(predictions, assignments):
+    """The read table: every scored read with the assignment columns
+    (empty for reads not in the assignments), mod_score, signal_len (if
+    scored with it) and assigned (True if any assignment column is
+    non-empty)."""
+    features = [c for c in assignments.columns if c != 'read_id']
+    reads = predictions.merge(assignments, on='read_id', how='left')
+    reads['assigned'] = reads[features].notna().any(axis=1)
+    scored = [c for c in ('mod_score', 'signal_len') if c in reads]
+    return reads[['read_id'] + features + scored + ['assigned']]
+
+
+def read_reads(path):
+    """A read table (rnakinet-annotate-reads or -calibrate-reads output):
+    feature columns as text, mod_score, signal_len, assigned and llr
+    typed."""
+    reads = pd.read_csv(path, sep='\t', dtype=str)
+    missing = {'read_id', 'mod_score', 'assigned'} - set(reads.columns)
+    if missing:
+        raise ValueError(f'{path}: missing column(s) {sorted(missing)}; '
+                         'make it with rnakinet-annotate-reads')
+    for column in ('mod_score', 'llr'):
+        if column in reads:
+            reads[column] = reads[column].astype(float)
+    if 'signal_len' in reads:
+        reads['signal_len'] = reads['signal_len'].astype(float)
+    for column in reads.columns:
+        values = set(reads[column].dropna().unique())
+        if column == 'assigned' or (values and values <= {'True',
+                                                          'False'}):
+            if not values <= {'True', 'False'}:
+                raise ValueError(f'{path}: column {column} must be True '
+                                 'or False')
+            reads[column] = reads[column] == 'True'
+    return reads
+
+
+def count_reads(reads, feature, calibrated=True):
+    """Per value of a feature column of a read table (e.g. transcript or
+    gene): reads, reads_labeled (score above THRESHOLD) and mean_score.
+    Reads without the feature are left out. Other columns with one value
+    per feature (e.g. gene_name per gene) are kept. Calibrated (needs
+    the llr column, rnakinet-calibrate-reads): also each feature's
+    maximum likelihood labeled fraction from its reads' llr, as
+    reads_effective and reads_labeled_effective (binomial counts with
+    the estimate's variance) and var_fraction_labeled."""
+    if feature not in reads.columns or feature in _RESERVED:
+        raise ValueError(f'no feature column {feature!r} in the reads')
+    if calibrated and 'llr' not in reads.columns:
+        raise ValueError('the reads have no llr column: calibrate them '
+                         'with rnakinet-calibrate-reads')
+    reads = reads.dropna(subset=[feature]).assign(
+        _called=lambda x: x['mod_score'] > THRESHOLD)
+    others = [c for c in reads.columns
+              if c not in _RESERVED and c not in (feature, '_called')]
     groups = reads.groupby(feature, sort=True)
-    out = groups.agg(reads=('mod_prediction', 'size'),
-                     reads_labeled=('mod_prediction', 'sum'),
+    out = groups.agg(reads=('_called', 'size'),
+                     reads_labeled=('_called', 'sum'),
                      mean_score=('mod_score', 'mean'))
     extra = [c for c in others if (groups[c].nunique() <= 1).all()]
     for column in extra:
         out[column] = groups[column].first()
-    return out[extra + ['reads', 'reads_labeled', 'mean_score']] \
+    out = out[extra + ['reads', 'reads_labeled', 'mean_score']] \
         .reset_index()
+    if calibrated:
+        from rnakinet import calibration
 
-
-def calibrated_counts(predictions, assignments, feature, reference):
-    """count_reads plus the labeled fraction estimated from the scores
-    (rnakinet.calibration): the run's scores are fitted against the
-    model's reference on the predicted reads that have the feature, and
-    each feature's labeled fraction is the maximum likelihood estimate
-    from its reads. Adds reads_effective, reads_labeled_effective
-    (binomial counts with the estimate's variance) and
-    var_fraction_labeled. Needs signal_len in the predictions. Returns
-    the table and the run's calibration.RunFit."""
-    from rnakinet import calibration
-
-    if 'signal_len' not in predictions.columns:
-        raise ValueError('the predictions have no signal_len column: '
-                         'score the reads with rnakinet-call-reads >= 3.0')
-    counts = count_reads(predictions, assignments, feature)
-    reads = predictions.merge(
-        assignments[['read_id', feature]].dropna(subset=[feature]),
-        on='read_id')
-    fit = calibration.fit_run(reference, reads['mod_score'].to_numpy(),
-                              reads['signal_len'].to_numpy())
-    f0, f1 = calibration.read_densities(reference, fit,
-                                        reads['mod_score'].to_numpy(),
-                                        reads['signal_len'].to_numpy())
-    codes = pd.Categorical(reads[feature],
-                           categories=counts[feature]).codes
-    pi, var, n_eff, k_eff = calibration.feature_fractions(
-        f0, f1, codes, len(counts))
-    out = counts.copy()
-    out['reads_effective'] = n_eff
-    out['reads_labeled_effective'] = k_eff
-    out['var_fraction_labeled'] = var
-    return out, fit
+        codes = pd.Categorical(reads[feature],
+                               categories=out[feature]).codes
+        pi, var, n_eff, k_eff = calibration.fractions_from_llr(
+            reads['llr'].to_numpy(), codes, len(out))
+        out['reads_effective'] = n_eff
+        out['reads_labeled_effective'] = k_eff
+        out['var_fraction_labeled'] = var
+    return out
 
 
 def add_rates(counts, tl):
@@ -170,7 +192,7 @@ def add_rates(counts, tl):
     return out
 
 
-# Assignments from a transcriptome alignment (rnakinet-assign-reads)
+# Assignments from a transcriptome alignment (rnakinet-annotate-reads)
 
 def read_alignments(bam_path):
     """Transcript of each read (columns read_id, transcript) from its

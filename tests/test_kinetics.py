@@ -1,6 +1,7 @@
 """Tests of rnakinet.kinetics and the kinetics commands on small
 synthetic inputs."""
 import gzip
+import json
 
 import numpy as np
 import pandas as pd
@@ -8,7 +9,7 @@ import pysam
 import pytest
 
 from rnakinet import kinetics
-from rnakinet.scripts import assign_reads, differential_kinetics
+from rnakinet.scripts import annotate_reads, differential_kinetics
 from rnakinet.scripts import sample_kinetics
 
 
@@ -34,7 +35,6 @@ def sample(tmp_path):
     pd.DataFrame({
         'read_id': ['r1', 'r2', 'r3', 'r4', 'r5', 'r6'],
         'mod_score': [.9, .2, .7, .9, .9, .9],
-        'mod_prediction': [True, False, True, True, True, True],
     }).to_csv(tmp_path / 'p.csv', index=False)
     # unversioned ids: matched without the BAM's versions
     pd.DataFrame({'transcript': ['ENST01', 'ENST02'],
@@ -68,14 +68,27 @@ def test_assign_genes(sample):
     assert (reads['gene'] == 'G1').all()
 
 
+def annotated(sample):
+    return kinetics.annotate_reads(
+        kinetics.read_predictions(sample / 'p.csv'),
+        kinetics.assign_genes(
+            kinetics.read_alignments(sample / 's.bam'),
+            kinetics.read_transcript_gene_table(sample / 't.tsv')))
+
+
+def test_annotate(sample):
+    reads = annotated(sample)
+    # every scored read; r7 aligned but not scored; r4-r6 not assigned
+    assert reads['read_id'].tolist() == ['r1', 'r2', 'r3', 'r4', 'r5', 'r6']
+    assert reads['assigned'].tolist() == [True] * 3 + [False] * 3
+    assert list(reads.columns) == ['read_id', 'transcript', 'gene',
+                                   'gene_name', 'mod_score', 'assigned']
+
+
 def test_counts(sample):
-    preds = kinetics.read_predictions(sample / 'p.csv')
-    reads = kinetics.assign_genes(
-        kinetics.read_alignments(sample / 's.bam'),
-        kinetics.read_transcript_gene_table(sample / 't.tsv'))
-    # r6 not assigned, r7 not predicted
-    tx = kinetics.add_rates(kinetics.count_reads(preds, reads,
-                                                 'transcript'), 2)
+    reads = annotated(sample)
+    tx = kinetics.add_rates(kinetics.count_reads(reads, 'transcript',
+                                                 calibrated=False), 2)
     assert list(tx.columns) == ['transcript', 'gene', 'gene_name', 'reads',
                                 'reads_labeled', 'mean_score',
                                 'fraction_called', 'fraction_labeled',
@@ -85,23 +98,27 @@ def test_counts(sample):
     assert tx['half_life'].iloc[0] == pytest.approx(2)
     assert np.isnan(tx['half_life'].iloc[1])
     # transcript has two values for G1: not kept
-    gene = kinetics.add_rates(kinetics.count_reads(preds, reads, 'gene'), 2)
+    gene = kinetics.add_rates(kinetics.count_reads(reads, 'gene',
+                                                   calibrated=False), 2)
     assert gene[['gene', 'gene_name', 'reads', 'reads_labeled']].values \
         .tolist() == [['G1', 'A', 3, 2]]
     with pytest.raises(ValueError, match='feature'):
-        kinetics.count_reads(preds, reads, 'exon')
+        kinetics.count_reads(reads, 'exon', calibrated=False)
+    with pytest.raises(ValueError, match='llr'):
+        kinetics.count_reads(reads, 'gene')
 
 
 def test_any_feature(tmp_path):
     preds = pd.DataFrame({'read_id': ['a', 'b', 'c', 'd'],
-                          'mod_score': [.9, .1, .8, .9],
-                          'mod_prediction': [True, False, True, True]})
+                          'mod_score': [.9, .1, .8, .9]})
     # e.g. genes from featureCounts on a genome alignment; d unassigned
     pd.DataFrame({'read_id': ['a', 'b', 'c', 'd'],
                   'locus': ['L1', 'L1', 'L2', None]}).to_csv(
         tmp_path / 'a.tsv', sep='\t', index=False)
-    assignments = kinetics.read_assignments(tmp_path / 'a.tsv')
-    counts = kinetics.count_reads(preds, assignments, 'locus')
+    reads = kinetics.annotate_reads(
+        preds, kinetics.read_assignments(tmp_path / 'a.tsv'))
+    assert reads['assigned'].tolist() == [True, True, True, False]
+    counts = kinetics.count_reads(reads, 'locus', calibrated=False)
     assert counts.values.tolist() == [['L1', 2, 1, 0.5],
                                       ['L2', 1, 1, 0.8]]
     pd.DataFrame({'read_id': ['a', 'a'], 'gene': ['G1', 'G2']}).to_csv(
@@ -110,10 +127,13 @@ def test_any_feature(tmp_path):
         kinetics.read_assignments(tmp_path / 'dup.tsv')
 
 
-def test_threshold(sample):
-    preds = kinetics.read_predictions(sample / 'p.csv', threshold=0.8)
-    assert preds['mod_prediction'].tolist() == [True, False, False, True,
-                                                True, True]
+def test_old_predictions(tmp_path):
+    """rnakinet < 3 tables: renamed score column, calls ignored."""
+    pd.DataFrame({'read_id': ['a'], '5eu_mod_score': [0.7],
+                  '5eu_modified_prediction': [True]}).to_csv(
+        tmp_path / 'old.csv', index=False)
+    preds = kinetics.read_predictions(tmp_path / 'old.csv')
+    assert list(preds.columns) == ['read_id', 'mod_score']
 
 
 def test_bad_table(sample):
@@ -126,25 +146,30 @@ def test_bad_table(sample):
 
 
 def test_commands(sample, capsys):
-    assign_reads.main([
+    annotate_reads.main([
+        '--reads', str(sample / 'p.csv'),
         '--transcriptome-bam', str(sample / 's.bam'),
         '--transcript-gene-table', str(sample / 't.tsv'),
-        '--output', str(sample / 'a.tsv')])
+        '--output', str(sample / 'reads.tsv')])
+    err = capsys.readouterr().err
+    assert '6 scored reads, 3 assigned; 1 of 4 assigned reads' in err
+    assert 'over 5%' in err          # r7: 1 of 4 assigned reads
     for feature in ('transcript', 'gene'):
         sample_kinetics.main([
-            '--predictions', str(sample / 'p.csv'),
-            '--assignments', str(sample / 'a.tsv'), '--feature', feature,
-            '--tl', '2', '--output', str(sample / f'{feature}.tsv')])
-    err = capsys.readouterr().err
-    assert '3 reads used' in err and 'assigned reads have no' in err
-    assert 'over 5%' in err          # r7: 1 of 4 assigned reads
+            '--reads', str(sample / 'reads.tsv'), '--feature', feature,
+            '--tl', '2', '--use-uncalibrated',
+            '--output', str(sample / f'{feature}.tsv')])
     assert len(pd.read_csv(sample / 'gene.tsv', sep='\t')) == 1
     assert len(pd.read_csv(sample / 'transcript.tsv', sep='\t')) == 2
-    with pytest.raises(SystemExit):
-        sample_kinetics.main([
-            '--predictions', str(sample / 'p.csv'),
-            '--assignments', str(sample / 'a.tsv'), '--feature', 'exon',
-            '--tl', '2', '--output', str(sample / 'x.tsv')])
+    record = json.load(open(sample / 'gene.tsv.json'))
+    assert set(record) == {'annotate_reads', 'sample_kinetics'}
+    assert record['sample_kinetics']['calibrated'] is False
+    for extra in (['--feature', 'exon', '--use-uncalibrated'],
+                  ['--feature', 'gene']):           # no llr
+        with pytest.raises(SystemExit):
+            sample_kinetics.main([
+                '--reads', str(sample / 'reads.tsv'), '--tl', '2',
+                '--output', str(sample / 'x.tsv')] + extra)
 
 
 def test_gtf(tmp_path):

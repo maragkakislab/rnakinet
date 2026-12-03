@@ -21,12 +21,15 @@ x = alpha + beta z, and a read of length bin b has density
 labeled share in that bin. alpha, beta and omega by maximum likelihood
 (omega by EM inside a Nelder-Mead search over alpha and log beta).
 
-Feature estimate (feature_fractions): the labeled fraction pi of a
-feature (transcript, gene) maximizes sum_i ln((1 - pi) f0_i + pi f1_i)
-over its reads (f0_i, f1_i: the densities at the read's score on the
-run's fitted scale), with variance 1 / Fisher information. Effective
-counts (n_eff, pi n_eff: a binomial with the same variance) carry it
-into the count-based decay test.
+Per read (log_likelihood_ratio): llr = ln(f1 / f0), the densities at
+the read's score on the run's fitted scale and in its length bin.
+
+Feature estimate (feature_fractions, fractions_from_llr): the labeled
+fraction pi of a feature (transcript, gene) maximizes
+sum_i ln((1 - pi) f0_i + pi f1_i) over its reads, which depends on the
+reads only through their llr; its variance is 1 / Fisher information.
+Effective counts (n_eff, pi n_eff: a binomial with the same variance)
+carry it into the count-based decay test.
 """
 from dataclasses import dataclass
 
@@ -104,21 +107,21 @@ class Reference:
         return np.digitize(np.asarray(lengths, dtype=float),
                            self.edges[1:-1])
 
-    def save(self, path):
-        with open(path, 'wb') as handle:
-            np.savez(handle, version=FORMAT_VERSION, edges=self.edges,
-                     grid=GRID, f0=self.f0, f1=self.f1, q95=self.q95)
+    def to_arrays(self):
+        """The reference as plain arrays (stored in a model checkpoint by
+        rnakinet-build-reference)."""
+        return {'version': FORMAT_VERSION, 'edges': self.edges,
+                'grid': GRID, 'f0': self.f0, 'f1': self.f1, 'q95': self.q95}
 
     @classmethod
-    def load(cls, path):
-        with np.load(path) as data:
-            if int(data['version']) != FORMAT_VERSION:
-                raise ValueError(f'{path}: reference format '
-                                 f'{int(data["version"])}, this rnakinet '
-                                 f'reads {FORMAT_VERSION}')
-            if not np.allclose(data['grid'], GRID):
-                raise ValueError(f'{path}: unexpected score grid')
-            return cls(data['edges'], data['f0'], data['f1'], data['q95'])
+    def from_arrays(cls, data):
+        if int(data['version']) != FORMAT_VERSION:
+            raise ValueError(f'reference format {int(data["version"])}; '
+                             f'this rnakinet reads {FORMAT_VERSION}')
+        if not np.allclose(np.asarray(data['grid'], dtype=float), GRID):
+            raise ValueError('reference on an unexpected score grid')
+        return cls(*(np.asarray(data[k], dtype=float)
+                     for k in ('edges', 'f0', 'f1', 'q95')))
 
 
 def build_reference(unlabeled, labeled, n_bins=N_BINS, passes=2):
@@ -254,6 +257,14 @@ def fit_run(reference, scores, lengths, em_iterations=40):
                   neg_loglik(best.x)[1], len(x))
 
 
+def log_likelihood_ratio(reference, fit, scores, lengths):
+    """ln(f1 / f0) of each read: the evidence that it is labeled, on the
+    run's fitted scale and in its length bin. It is all a read
+    contributes to a feature's labeled-fraction likelihood."""
+    f0, f1 = read_densities(reference, fit, scores, lengths)
+    return np.log(f1) - np.log(f0)
+
+
 def read_densities(reference, fit, scores, lengths):
     """f0 and f1 of each read at its score on the run's fitted scale."""
     z = (logit(scores) - fit.alpha) / fit.beta
@@ -299,3 +310,13 @@ def feature_fractions(f0, f1, codes, n=None, iterations=50):
     n_eff = _information(p, f0, f1, codes, n) * p * (1 - p)
     n_eff = np.where(reads > 0, n_eff, 0.0)
     return pi, var, n_eff, pi * n_eff
+
+
+def fractions_from_llr(llr, codes, n=None):
+    """feature_fractions from each read's log-likelihood ratio: the
+    likelihood depends only on f1 / f0, so f0 and f1 are taken as
+    1 / (1 + R) and R / (1 + R), R = exp(llr) (no overflow)."""
+    from scipy.special import expit
+
+    llr = np.asarray(llr, dtype=float)
+    return feature_fractions(expit(-llr), expit(llr), codes, n)

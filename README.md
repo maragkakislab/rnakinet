@@ -20,19 +20,23 @@ pip install rnakinet
 
 # Usage
 
-1. `rnakinet-call-reads`: score the reads of each sample and call them
-   labeled or unlabeled.
-2. Assign reads to transcripts or genes (your choice of tool, or
-   `rnakinet-assign-reads` for a transcriptome alignment).
-3. `rnakinet-sample-kinetics`: per sample, read counts, fraction labeled,
+1. `rnakinet-score-reads`: score the reads of each sample.
+2. `rnakinet-annotate-reads`: add each read's transcript or gene.
+3. `rnakinet-calibrate-reads`: calibrate the scores for the run and read
+   length.
+4. `rnakinet-sample-kinetics`: per sample, read counts, fraction labeled,
    decay rate and half-life per transcript or gene.
-4. `rnakinet-differential-kinetics`: across samples, synthesis and decay
+5. `rnakinet-differential-kinetics`: across samples, synthesis and decay
    rates per condition and their differences between two conditions.
 
-## 1. Predict labeled reads
+Each command writes a record next to its output (`<output>.json`): the
+model and options used, and the records of its inputs. Steps 3 and later
+check that the reads were scored by the model they are given.
+
+## 1. Score reads
 
 ```sh
-rnakinet-call-reads \
+rnakinet-score-reads \
     --path <pod5_file_or_directory> \
     --model-name <model> \
     --output preds.csv
@@ -40,48 +44,35 @@ rnakinet-call-reads \
 
 - `--path`: one or more POD5 files or directories.
 - `--model-name`: a packaged model, e.g. `r10_5EU_v2.0`
-  (`rnakinet-call-reads --help` lists them).
+  (`rnakinet-score-reads --help` lists them); or `--model-path` and
+  `--arch` for another checkpoint.
 
 A GPU is recommended. Output columns:
 
 - `read_id`
-- `mod_score`: prediction score from 0 (unlabeled) to 1 (labeled).
-- `mod_prediction`: True if the read is called labeled.
-- `signal_len`: read length in signal samples (for `--reference` in
-  step 3).
+- `mod_score`: score from 0 (unlabeled) to 1 (labeled). A score is
+  evidence, not a call: step 3 calibrates it.
+- `signal_len`: read length in signal samples.
 
-## 2. Assign reads to transcripts and genes
+## 2. Annotate reads
 
-To calculate kinetic rates a tab-separated table assigning each read to a 
-feature (e.g. gene or transcript) is needed:
-a `read_id` column and one or more feature columns, e.g.
+The read table joins the scores with a table assigning reads to
+features (e.g. gene or transcript): a `read_id` column and one or more
+feature columns, from any tool, e.g.
 
 | read_id | transcript | gene | gene_name |
 |---|---|---|---|
 | 0a1b2c... | ENSMUST00000193812.2 | ENSMUSG00000102693 | 4933401J01Rik |
 
 One row per read; reads without a feature are left out or have an empty
-cell. Any tool that assigns reads works. For a transcriptome alignment,
-e.g.
+cell.
 
 ```sh
-dorado aligner transcriptome.fa calls.bam | samtools sort -o transcriptome.bam
-samtools index transcriptome.bam
+rnakinet-annotate-reads \
+    --reads preds.csv \
+    --assignments assignments.tsv \
+    --output reads.tsv
 ```
-
-`rnakinet-assign-reads` takes each read's primary alignment and, with the
-matching annotation, its gene:
-
-```sh
-rnakinet-assign-reads \
-    --transcriptome-bam transcriptome.bam \
-    --gtf annotation.gtf.gz \
-    --output assignments.tsv
-```
-
-- `--gtf` or `--transcript-gene-table` (columns `transcript`, `gene`,
-  optionally `gene_name`): optional, for the gene columns. Transcript ids
-  are matched with or without version.
 
 For a genome alignment, e.g. featureCounts `-L -R CORE` gives each read's
 gene:
@@ -91,68 +82,99 @@ awk -v OFS='\t' 'BEGIN {print "read_id", "gene"}
     $2 == "Assigned" {print $1, $4}' reads.bam.featureCounts > assignments.tsv
 ```
 
-## 3. Kinetics per sample
+Alternatively, `--transcriptome-bam` assigns each read to the transcript
+of its primary alignment and, with `--gtf` or `--transcript-gene-table`
+(columns `transcript`, `gene`, optionally `gene_name`), to its gene;
+transcript ids are matched with or without version:
+
+```sh
+dorado aligner transcriptome.fa calls.bam | samtools sort -o transcriptome.bam
+samtools index transcriptome.bam
+rnakinet-annotate-reads \
+    --reads preds.csv \
+    --transcriptome-bam transcriptome.bam \
+    --gtf annotation.gtf.gz \
+    --output reads.tsv
+```
+
+The read table has every scored read: the feature columns (empty for
+reads without one), `mod_score`, `signal_len` and `assigned` (True if
+the read has a feature).
+
+## 3. Calibrate reads
+
+```sh
+rnakinet-calibrate-reads \
+    --reads reads.tsv \
+    --model-name <model> \
+    --output reads_calibrated.tsv
+```
+
+- `--model-name` or `--model-path`: the model that scored the reads
+  (step 1); its checkpoint holds the model's score reference.
+- `--fit-column`: True/False column of the read table selecting the
+  reads the run is fitted on (default `assigned`).
+- `--skip-model-check`: proceed although the reads' record names another
+  model or is missing.
+
+Why calibrate: the share of reads a model calls labeled is not the
+labeled fraction. Unlabeled reads score above a threshold at a rate that
+differs between runs and is higher for short reads, and short labeled
+reads are missed more often. Ratios of called fractions between
+conditions are therefore compressed toward 1, most for genes with short
+reads.
+
+The run's score distribution is fitted against the model's score
+reference (score densities of unlabeled and labeled reads by read
+length, from the runs the model was trained on): a shift and a scale of
+the scores for the run and its labeled share per length bin. Each read
+then gets `llr`, the log-likelihood ratio of labeled vs unlabeled given
+its score and length, from which step 4 estimates each feature's labeled
+fraction. No unlabeled control run is needed. The fit is recorded in
+`<output>.json` (`calibrate_reads`).
+
+A model's score reference is made once, by its developers, with
+`rnakinet-build-reference`, from a table of the model's training runs
+(scored on reads it did not train on): `run`, `kind` (`labeled` or
+`unlabeled`), `control` (for a labeled run, the unlabeled run of the
+same batch) and `reads` (the run's read table from step 2). It writes a
+copy of the checkpoint with the reference; the weights are unchanged.
+
+## 4. Kinetics per sample
 
 ```sh
 rnakinet-sample-kinetics \
-    --predictions preds.csv \
-    --assignments assignments.tsv \
+    --reads reads_calibrated.tsv \
     --feature gene \
     --tl 2 \
     --output gene_kinetics.tsv
 ```
 
-- `--feature`: the assignments column to count reads by, e.g.
+- `--feature`: the read table column to count reads by, e.g.
   `transcript` or `gene`; run once per feature for several tables.
 - `--tl`: labeling time in hours.
-- `--threshold`: call reads labeled above this score instead of using the
-  model's calls.
-- `--reference`: the scoring model's score reference (see below):
-  estimate the labeled fraction from the read scores, calibrated for the
-  run and for read length. `--calibration-log` writes the run's fit.
-
-### Calibrated labeled fractions (`--reference`)
-
-The share of reads called labeled is not the labeled fraction. Unlabeled
-reads are called labeled at a false-positive rate that differs between
-runs and is higher for short reads, and short labeled reads are missed
-more often. Ratios of called fractions between conditions are therefore
-compressed toward 1, most for genes with short reads.
-
-With `--reference`, the run's score distribution is fitted against the
-model's reference (score densities of unlabeled and labeled reads by
-read length, from the runs the model was trained on): a shift and a
-scale of the scores for the run and its labeled share per length bin.
-Each feature's labeled fraction is then the maximum likelihood estimate
-from its reads' scores. No unlabeled control run is needed. The fit uses
-the predicted reads that have the `--feature`, the reads whose fractions
-are estimated.
-
-A reference is made once per model with `rnakinet-build-reference`, from
-a table of its training runs (scored on reads the model did not train
-on): `run`, `kind` (`labeled` or `unlabeled`), `control` (for a labeled
-run, the unlabeled run of the same batch), `predictions`, and optionally
-`assignments` (only reads with a gene are used) and `lengths` (`read_id`,
-`signal_len`, for predictions without `signal_len`).
+- `--use-uncalibrated`: count reads with a score above 0.5 as labeled
+  instead of using `llr` (e.g. for models without a score reference).
+  These fractions are biased (see step 3).
 
 Output columns (one row per feature):
 
-- the feature, e.g. `gene`; other assignment columns with one value per
+- the feature, e.g. `gene`; other read table columns with one value per
   feature, e.g. `gene_name`.
-- `reads`: number of reads assigned.
-- `reads_labeled`: number of reads called labeled.
+- `reads`: number of reads.
+- `reads_labeled`: reads with a score above 0.5.
 - `mean_score`
 - `fraction_called`: reads_labeled / reads.
-- `fraction_labeled`: the calibrated estimate with `--reference`, else
-  fraction_called.
-- with `--reference`: `var_fraction_labeled` (its variance), and
+- `fraction_labeled`: the maximum likelihood labeled fraction from the
+  reads' `llr`; with `--use-uncalibrated`, fraction_called.
+- calibrated only: `var_fraction_labeled` (its variance), and
   `reads_effective` and `reads_labeled_effective` (binomial counts with
-  that variance; the decay test of step 4 uses them).
+  that variance; the decay test of step 5 uses them).
 - `decay_rate`: per hour, -ln(1 - fraction_labeled)/tl at steady state;
   empty if the fraction is 1.
 - `half_life`: hours, ln(2)/decay_rate; empty if the fraction is 0 or 1.
 
-## 4. Compare conditions
+## 5. Compare conditions
 
 Sample sheet (tab-separated):
 
@@ -165,8 +187,8 @@ Sample sheet (tab-separated):
 
 - `sample`: the sample name.
 - `condition`: its condition.
-- `path`: the sample's table from step 3 (all of the same feature, and
-  all with or all without `--reference`).
+- `path`: the sample's table from step 4 (all of the same feature, and
+  all calibrated or all `--use-uncalibrated`).
 - `tl` (optional): labeling time in hours; or `--tl` for all samples.
 - `norm` (optional): relative scaling of each library that restores global
   differences DESeq2 normalization removes, e.g. total RNA per cell when
@@ -214,19 +236,19 @@ rnakinet-differential-kinetics \
 The commands wrap `rnakinet.kinetics`:
 
 ```python
-from rnakinet import kinetics
+from rnakinet import calibration, kinetics
+from rnakinet.models import model_loader
 
-counts = kinetics.count_reads(
+reads = kinetics.annotate_reads(
     kinetics.read_predictions('preds.csv'),
-    kinetics.read_assignments('assignments.tsv'), 'gene')
-genes = kinetics.add_rates(counts, tl=2)
-
-# calibrated (rnakinet.calibration)
-from rnakinet import calibration
-reference = calibration.Reference.load('reference.npz')
-counts, fit = kinetics.calibrated_counts(
-    kinetics.read_predictions('preds.csv'),
-    kinetics.read_assignments('assignments.tsv'), 'gene', reference)
+    kinetics.read_assignments('assignments.tsv'))
+reference = model_loader.checkpoint_reference(
+    model_loader.load_checkpoint('model.ckpt'))
+fit = calibration.fit_run(reference, reads['mod_score'],
+                          reads['signal_len'])
+reads['llr'] = calibration.log_likelihood_ratio(
+    reference, fit, reads['mod_score'], reads['signal_len'])
+genes = kinetics.add_rates(kinetics.count_reads(reads, 'gene'), tl=2)
 
 long = kinetics.load_samples(kinetics.read_sample_sheet('samples.tsv'))
 long, expression = kinetics.expression_test(long, 'control', 'stress')

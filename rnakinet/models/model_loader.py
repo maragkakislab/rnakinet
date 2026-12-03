@@ -60,3 +60,44 @@ default_models = {
         'arch': 'v2.0',
     },
 }
+
+# checkpoint key of the score reference (rnakinet-build-reference)
+REFERENCE_KEY = 'rnakinet_reference'
+
+
+def checkpoint_path(model_name=None, model_path=None):
+    """The checkpoint file of a packaged model (by name) or a custom one
+    (by path)."""
+    if model_name:
+        base_dir = os.path.dirname(os.path.dirname(__file__))
+        return os.path.join(base_dir, default_models[model_name]['path'])
+    return model_path
+
+
+def load_checkpoint(path):
+    import torch
+
+    return torch.load(path, map_location='cpu')
+
+
+def checkpoint_reference(checkpoint):
+    """The score reference stored in a loaded checkpoint, or None."""
+    from rnakinet.calibration import Reference
+
+    data = checkpoint.get(REFERENCE_KEY)
+    if data is None:
+        return None
+    return Reference.from_arrays({k: (v.numpy() if hasattr(v, 'numpy')
+                                      else v) for k, v in data.items()})
+
+
+def save_with_reference(checkpoint, reference, path):
+    """Writes a copy of a loaded checkpoint with the score reference
+    added (as tensors); the weights are unchanged."""
+    import torch
+
+    out = dict(checkpoint)
+    out[REFERENCE_KEY] = {
+        k: (int(v) if k == 'version' else torch.as_tensor(v))
+        for k, v in reference.to_arrays().items()}
+    torch.save(out, path)

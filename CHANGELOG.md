@@ -6,12 +6,21 @@ Changes to the `rnakinet` Python package (its commands, the
 ## [Unreleased]
 
 ### Changed
-- `rnakinet-inference` is now `rnakinet-call-reads`. The old name still
+- The commands form a chain: `rnakinet-score-reads` →
+  `rnakinet-annotate-reads` → `rnakinet-calibrate-reads` →
+  `rnakinet-sample-kinetics` → `rnakinet-differential-kinetics`. Each
+  writes a record next to its output (`<output>.json`): the model and
+  options used, and the records of its inputs.
+- `rnakinet-inference` is now `rnakinet-score-reads`. The old name still
   works, with a deprecation warning.
-- **Breaking:** the prediction table columns are now `mod_score` and
-  `mod_prediction` (were `5eu_mod_score` and `5eu_modified_prediction`), as
-  models may detect 5EU or 4SU. `rnakinet-sample-kinetics` still accepts
-  tables with the old column names.
+- **Breaking:** the prediction table has the columns `read_id`,
+  `mod_score` (was `5eu_mod_score`, as models may detect 5EU or 4SU) and
+  `signal_len` (new: read length in signal samples). The read calls
+  (`5eu_modified_prediction`), `--threshold` and `--log` are removed: a
+  score is evidence, which `rnakinet-calibrate-reads` turns into labeled
+  fractions. The record (`<output>.json`) holds the model's name or path,
+  a checksum of its weights, its architecture and the options. Tables
+  with the old score column name are still read.
 - Padding is now determined by the model architecture, also for
   `--model-path`: v1.0 checkpoints are run on unpadded reads, as the
   packaged v1.0 models, and v2.0 checkpoints on padded reads. Custom v1.0
@@ -25,49 +34,52 @@ Changes to the `rnakinet` Python package (its commands, the
 - Requires Python >= 3.10. Uses `lightning.pytorch` (Lightning >= 2.0)
   instead of `pytorch_lightning`. Tested on Python 3.10 to 3.14.
 - **Breaking:** `rnakinet-predict-halflives` is now
-  `rnakinet-sample-kinetics`, and it takes a read assignment table
-  (`--assignments`: `read_id` and feature columns such as `transcript` or
-  `gene`, from any tool) and the column to count by (`--feature`) instead
-  of a transcriptome BAM. It writes one tab-separated table (`--output`)
-  instead of a csv. Columns: the feature, other assignment columns with
-  one value per feature (e.g. `gene_name`), `reads`, `reads_labeled`,
-  `mean_score`, `fraction_labeled` (was `percentage_modified`),
-  `decay_rate` (new), `half_life` (was `pred_t5`). Features with a
-  fraction of 0 or 1 are kept, with empty rates (were dropped).
+  `rnakinet-sample-kinetics`. It takes the read table of
+  `rnakinet-calibrate-reads` (`--reads`) and the column to count by
+  (`--feature`, e.g. `transcript` or `gene`) instead of predictions and a
+  transcriptome BAM, and writes one tab-separated table (`--output`)
+  instead of a csv. Each feature's labeled fraction is estimated from its
+  reads' log-likelihood ratios; `--use-uncalibrated` counts reads with a
+  score above 0.5 instead (biased, see `rnakinet-calibrate-reads`).
+  Columns: the feature, other read table columns with one value per
+  feature (e.g. `gene_name`), `reads`, `reads_labeled`, `mean_score`,
+  `fraction_called` (new: reads_labeled / reads), `fraction_labeled` (was
+  `percentage_modified`), `var_fraction_labeled`, `reads_effective` and
+  `reads_labeled_effective` (new, calibrated only: the estimate's
+  variance and binomial counts with that variance, used by the decay
+  test of `rnakinet-differential-kinetics`), `decay_rate` (new),
+  `half_life` (was `pred_t5`). Features with a fraction of 0 or 1 are
+  kept, with empty rates (were dropped).
 
 ### Added
-- Calibrated labeled fractions: `rnakinet-sample-kinetics --reference`
-  estimates each feature's labeled fraction from its reads' scores
-  instead of counting called reads. The run's score distribution is
-  fitted against the model's score reference (densities of unlabeled
-  and labeled read scores by read length), so the estimate corrects for
-  the run's false-positive rate and for read length without an
+- `rnakinet-annotate-reads`: the read table, every scored read with its
+  features (e.g. transcript, gene) from a read assignment table
+  (`--assignments`: `read_id` and feature columns, from any tool) or from
+  a transcriptome alignment (`--transcriptome-bam`: each read's primary
+  alignment, where secondary alignments were counted before; with
+  `--gtf` or `--transcript-gene-table`, the genes, transcript ids matched
+  with and without version suffix), and `assigned` (True if the read has
+  a feature). Reports assigned reads that were not scored (warns above
+  5%: read counts then understate expression).
+- `rnakinet-calibrate-reads`: calibrated read scores. The run's score
+  distribution is fitted against the model's score reference (densities
+  of unlabeled and labeled read scores by read length, stored in the
+  checkpoint): a shift and scale of the scores and a labeled share per
+  length bin, on the assigned reads (`--fit-column`). Each read gets
+  `llr`, its log-likelihood ratio of labeled vs unlabeled, which corrects
+  for the run's false-positive rate and for read length without an
   unlabeled control run. The share of reads called labeled compresses
   differences between conditions, most for genes with short reads (in
   benchmarks, 0.4-0.8 of a true log fold change, 0.1-0.5 for ribosomal
-  protein mRNAs; 0.93-1.02 calibrated). New columns
-  `var_fraction_labeled`, `reads_effective` and `reads_labeled_effective`
-  (binomial counts with the estimate's variance, used by the decay test
-  of `rnakinet-differential-kinetics`); `--calibration-log` writes the
-  run's fit. New module `rnakinet.calibration`.
-- `rnakinet-build-reference`: a model's score reference from the runs it
-  was trained on (labeled runs, each with an unlabeled run of the same
-  batch).
-- `rnakinet-call-reads` writes each read's length (`signal_len`, signal
-  samples).
-- `rnakinet-sample-kinetics` writes `fraction_called` (reads called
-  labeled / reads); `fraction_labeled` is the calibrated estimate with
-  `--reference` and equals `fraction_called` without.
-- `rnakinet-assign-reads`: the read assignment table from a
-  transcriptome alignment (each read's primary alignment; secondary
-  alignments were counted before) and, with `--gtf` or
-  `--transcript-gene-table`, the genes (transcript ids matched with and
-  without version suffix).
-- `rnakinet-sample-kinetics --threshold`: call reads labeled above a
-  score instead of using the model's calls.
-- `rnakinet-sample-kinetics` reports predicted reads without an
-  assignment and assigned reads without a prediction (warns above 5%:
-  read counts then understate expression).
+  protein mRNAs; 0.93-1.02 calibrated). The model is given as in
+  `rnakinet-score-reads` (`--model-name` or `--model-path`) and checked
+  against the read table's record (`--skip-model-check` to proceed
+  anyway). The fit is recorded in `<output>.json`. New modules
+  `rnakinet.calibration` and `rnakinet.provenance`.
+- `rnakinet-build-reference`: a copy of a model checkpoint with its score
+  reference, from read tables of the runs it was trained on (labeled
+  runs, each with an unlabeled run of the same batch); the weights are
+  unchanged.
 - `rnakinet-differential-kinetics`: synthesis and decay rates per condition
   and their log2 fold changes between two conditions, with a DESeq2 test
   of the read counts (pydeseq2, new dependency), from the
@@ -75,10 +87,11 @@ Changes to the `rnakinet` Python package (its commands, the
   (labeling time per sample or `--tl`). Outputs a rates table (decay
   rate, half-life and synthesis rate per condition) and a comparison
   table (fold changes, variances and p-values of expression, decay rate
-  and synthesis rate; rates and half-lives per condition). Decay: binomial GLM of the
-  labeled reads with a complementary log-log link (log fold change of the
-  decay rate), quasi-binomial dispersion from the replicates moderated
-  across genes, t-test. Synthesis: DESeq2 plus decay log2 fold change.
+  and synthesis rate; rates and half-lives per condition). Decay:
+  binomial GLM of the labeled reads with a complementary log-log link
+  (log fold change of the decay rate), quasi-binomial dispersion from the
+  replicates moderated across genes, t-test. Synthesis: DESeq2 plus decay
+  log2 fold change.
   Replaces the lab's R script, whose binomial-only Wald tests ignored
   replicate variation and read count noise (in simulations, 16-54% false
   positives at p < 0.05 with replicate noise, 35% for synthesis without
@@ -115,7 +128,7 @@ Changes to the `rnakinet` Python package (its commands, the
   which moved to a separate repository.
 - The `r10_5EU_v1.0` model. Its checkpoint could not be loaded (path
   without `.ckpt`, registered with the wrong architecture).
-- FAST5 support code and the `ont-fast5-api`, `scipy` and `torchvision`
+- FAST5 support code and the `ont-fast5-api` and `torchvision`
   dependencies.
 
 ## [2.0.1] - 2026-04-10
