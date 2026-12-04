@@ -289,6 +289,46 @@ def test_decay_glm_recovers_fold_change():
     assert dispersion == pytest.approx([0, 0], abs=1e-6)
 
 
+def test_decay_glm_masks_divergent_rows():
+    """A group fraction of 4e-16 (a calibrated estimate of 0) has no
+    finite fit: masked, without numpy warnings."""
+    tl = np.full(6, 2.0)
+    treated = np.array([0, 0, 0, 1, 1, 1])
+    n = np.full((2, 6), 50.0)
+    y = np.array([[10, 12, 9, 11, 10, 13],
+                  [10, 12, 9] + [4e-16 * 50] * 3])
+    with np.errstate(all='raise'):
+        b0, b1, var, _, ok = kinetics.fit_decay_glm(y, n, tl, treated)
+    assert ok.tolist() == [True, False]
+    assert np.isfinite(b1[0]) and np.isnan(b1[1]) and np.isnan(var[1])
+
+
+def test_decay_test_fraction_zero():
+    """Ids without labeled reads in a condition (calibrated fraction 0)
+    are tested, with fractions kept 0.5 / reads from 0."""
+    rows = []
+    for i, (cond, rep) in enumerate([('b', 1), ('b', 2), ('b', 3),
+                                     ('t', 1), ('t', 2), ('t', 3)]):
+        for gene, k in [('g1', 10 + i % 3), ('g2', 9 + i % 2)]:
+            if cond == 't' and gene == 'g1':
+                k = 4e-16 * 40
+            rows.append({'sample': f'{cond}{rep}', 'condition': cond,
+                         'gene': gene, 'reads': 50, 'reads_labeled': 10,
+                         'reads_effective': 40.0,
+                         'reads_labeled_effective': k,
+                         'tl': 2.0, 'norm': 1.0})
+    long = pd.DataFrame(rows)
+    with np.errstate(all='raise'):
+        d = kinetics.decay_test(long, 'b', 't')
+    assert np.isfinite(d['p_decay_rate']).all()
+    assert d.loc['g1', 'log2fc_decay_rate'] < -2
+    assert d.loc['g1', 'p_decay_rate'] < 1e-3
+    # 0.5 / 50 of the effective reads labeled
+    rate = -np.log1p(-0.01) / 2
+    assert d.loc['g1', 'decay_rate_treatment'] == pytest.approx(rate,
+                                                                rel=1e-6)
+
+
 def test_squeeze_var():
     rng = np.random.default_rng(0)
     df = 4

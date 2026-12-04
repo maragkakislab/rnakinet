@@ -90,8 +90,10 @@ Changes to the `rnakinet` Python package (its commands, the
   and synthesis rate; rates and half-lives per condition). Decay:
   binomial GLM of the labeled reads with a complementary log-log link
   (log fold change of the decay rate), quasi-binomial dispersion from the
-  replicates moderated across genes, t-test. Synthesis: DESeq2 plus decay
-  log2 fold change.
+  replicates moderated across genes, t-test; each sample's labeled
+  fraction is kept 0.5 / reads from 0 and 1, so genes without labeled
+  reads in a condition are tested. Synthesis: DESeq2 plus decay log2 fold
+  change.
   Replaces the lab's R script, whose binomial-only Wald tests ignored
   replicate variation and read count noise (in simulations, 16-54% false
   positives at p < 0.05 with replicate noise, 35% for synthesis without

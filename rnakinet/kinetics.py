@@ -519,7 +519,8 @@ def fit_decay_glm(reads_labeled, reads, tl, treated, max_iter=50,
     fold change of the decay rate, treated vs not), b1's binomial
     variance, the Pearson dispersion
     (chi2 / (samples - 2); NaN with 2 samples) and a mask of the rows
-    with a finite fit (each group has labeled and unlabeled reads)."""
+    with a finite fit (each group has labeled and unlabeled reads, and
+    the fit converges to finite values)."""
     y = np.asarray(reads_labeled, dtype=float)
     n = np.asarray(reads, dtype=float)
     offset = np.log(np.broadcast_to(np.asarray(tl, dtype=float), y.shape))
@@ -537,32 +538,34 @@ def fit_decay_glm(reads_labeled, reads, tl, treated, max_iter=50,
         rate = np.log(-np.log1p(-p)) - offset[:, g].mean(1)
         b[:, j] = rate
     b = np.column_stack([b[:, 1], b[:, 0] - b[:, 1]])   # b0, b1
-    for _ in range(max_iter):
-        eta = b[:, [0]] + b[:, [1]] * x + offset
-        mu = -np.expm1(-np.exp(eta))
-        mu = np.clip(mu, 1e-12, 1 - 1e-12)
-        dmu = np.exp(eta - np.exp(eta))          # d mu / d eta
-        w = n * dmu ** 2 / (mu * (1 - mu))
-        z = eta - offset + (y / np.maximum(n, 1) - mu) / dmu
-        s0, s1 = w.sum(1), (w * x).sum(1)
-        r0, r1 = (w * z).sum(1), (w * x * z).sum(1)
-        det = s0 * s1 - s1 ** 2
-        with np.errstate(divide='ignore', invalid='ignore'):
+    # rows that diverge (fractions near 0 or 1) under- and overflow;
+    # they are masked below
+    with np.errstate(all='ignore'):
+        for _ in range(max_iter):
+            eta = b[:, [0]] + b[:, [1]] * x + offset
+            mu = -np.expm1(-np.exp(eta))
+            mu = np.clip(mu, 1e-12, 1 - 1e-12)
+            dmu = np.exp(eta - np.exp(eta))          # d mu / d eta
+            w = n * dmu ** 2 / (mu * (1 - mu))
+            z = eta - offset + (y / np.maximum(n, 1) - mu) / dmu
+            s0, s1 = w.sum(1), (w * x).sum(1)
+            r0, r1 = (w * z).sum(1), (w * x * z).sum(1)
+            det = s0 * s1 - s1 ** 2
             new = np.column_stack([(s1 * r0 - s1 * r1) / det,
                                    (s0 * r1 - s1 * r0) / det])
-        new[~ok] = b[~ok]
-        done = np.nanmax(np.abs(new - b)) < tol
-        b = new
-        if done:
-            break
-    eta = b[:, [0]] + b[:, [1]] * x + offset
-    mu = np.clip(-np.expm1(-np.exp(eta)), 1e-12, 1 - 1e-12)
-    dmu = np.exp(eta - np.exp(eta))
-    w = n * dmu ** 2 / (mu * (1 - mu))
-    s0, s1 = w.sum(1), (w * x).sum(1)
-    with np.errstate(divide='ignore', invalid='ignore'):
+            new[~ok] = b[~ok]
+            done = np.nanmax(np.abs(new - b)) < tol
+            b = new
+            if done:
+                break
+        eta = b[:, [0]] + b[:, [1]] * x + offset
+        mu = np.clip(-np.expm1(-np.exp(eta)), 1e-12, 1 - 1e-12)
+        dmu = np.exp(eta - np.exp(eta))
+        w = n * dmu ** 2 / (mu * (1 - mu))
+        s0, s1 = w.sum(1), (w * x).sum(1)
         var_b1 = s0 / (s0 * s1 - s1 ** 2)
         chi2 = ((y - n * mu) ** 2 / (n * mu * (1 - mu))).sum(1)
+    ok &= np.isfinite(b).all(1) & np.isfinite(var_b1) & (var_b1 > 0)
     df = y.shape[1] - 2
     dispersion = chi2 / df if df > 0 else np.full(len(y), np.nan)
     b0 = np.where(ok, b[:, 0], np.nan)
@@ -613,8 +616,10 @@ def decay_test(long, baseline, treatment):
     samples of the two conditions (ids with reads in all of them), with
     the binomial variance scaled by the Pearson dispersion moderated
     across ids (squeeze_var), and a t-test on samples - 2 + d0 degrees of
-    freedom. With one sample per condition the dispersion is 1
-    (binomial). Columns log2fc_decay_rate,
+    freedom. Each sample's labeled fraction is kept 0.5 / reads from 0 and
+    1 (as the effective reads are, calibration.feature_fractions), so ids
+    without labeled or unlabeled reads in a condition are tested. With
+    one sample per condition the dispersion is 1 (binomial). Columns log2fc_decay_rate,
     var_log2fc_decay_rate, p_decay_rate, decay_rate_baseline and
     decay_rate_treatment (the model's rates, read-weighted),
     dispersion_decay_rate, df_decay_rate."""
@@ -623,15 +628,17 @@ def decay_test(long, baseline, treatment):
     level = id_column(long)
     r = long[long['condition'].isin([baseline, treatment])]
     wide = r.pivot(index=level, columns='sample',
-                   values=_EFFECTIVE).dropna()
+                   values=_EFFECTIVE + ['reads']).dropna()
     samples = wide['reads_effective'].columns
     meta = (r[['sample', 'condition', 'tl']].drop_duplicates('sample')
             .set_index('sample').loc[samples])
     treated = (meta['condition'] == treatment).to_numpy()
+    n = wide['reads_effective'][samples].to_numpy()
+    edge = 0.5 / np.maximum(wide['reads'][samples].to_numpy(), 1)
+    k = np.clip(wide['reads_labeled_effective'][samples].to_numpy(),
+                edge * n, (1 - edge) * n)
     b0, b1, var_b1, dispersion, ok = fit_decay_glm(
-        wide['reads_labeled_effective'].to_numpy(),
-        wide['reads_effective'].to_numpy(),
-        meta['tl'].to_numpy(), treated)
+        k, n, meta['tl'].to_numpy(), treated)
     df = len(samples) - 2
     if df > 0:
         dispersion, d0, _ = squeeze_var(np.where(ok, dispersion, np.nan),
