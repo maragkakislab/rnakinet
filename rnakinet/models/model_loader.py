@@ -59,6 +59,18 @@ default_models = {
         'path': 'models/rnakinet_r10_5EU@v2.0.ckpt',
         'arch': 'v2.0',
     },
+    'r10_5EU_v3.0': {
+        'tip': '5EU, ONT R10 kit, RNAkinet v3 architecture',
+        'modification': '5EU',
+        'path': 'models/rnakinet_r10_5EU@v3.0.ckpt',
+        'arch': 'v3.0',
+    },
+    'r10_4SU_v3.0': {
+        'tip': '4SU or 4TU, ONT R10 kit, RNAkinet v3 architecture',
+        'modification': '4SU',
+        'path': 'models/rnakinet_r10_4SU@v3.0.ckpt',
+        'arch': 'v3.0',
+    },
 }
 
 # checkpoint key of the score reference (rnakinet-build-reference)

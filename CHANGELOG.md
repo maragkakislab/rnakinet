@@ -111,10 +111,15 @@ Changes to the `rnakinet` Python package (its commands, the
 - The `v3.0` architecture: reads batched at their own lengths (no padding
   seen by the model), trained with a positive-unlabeled loss and a run
   adversary. It scores reads of any length above `--min-len`, on their
-  first 200k samples. No packaged model yet (use `--model-path`).
+  first 200k samples.
   For training, `adv_target` (e.g. `cell_line`, with `run_groups`) makes
   the adversary predict each read's group from labeled and control reads
   together instead of its run within each class.
+- Packaged `v3.0` models, each with its score reference for
+  `rnakinet-calibrate-reads`: `r10_5EU_v3.0` (5EU) and `r10_4SU_v3.0`
+  (4SU or 4TU), trained on 5 cell lines (human HeLa, HEK293, IMR90,
+  MCF10A; mouse 3T3). The `v1.0` and `v2.0` models have no score
+  reference (`rnakinet-sample-kinetics --use-uncalibrated`).
 - `--crop`: score only the first CROP samples of longer reads.
 - `--max-len 0`: no upper read length limit (not for padded
   architectures).

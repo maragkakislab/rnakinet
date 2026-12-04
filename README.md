@@ -43,9 +43,16 @@ rnakinet-score-reads \
 ```
 
 - `--path`: one or more POD5 files or directories.
-- `--model-name`: a packaged model, e.g. `r10_5EU_v2.0`
-  (`rnakinet-score-reads --help` lists them); or `--model-path` and
+- `--model-name`: a packaged model (below); or `--model-path` and
   `--arch` for another checkpoint.
+
+Packaged models (ONT R10 direct RNA):
+
+- `r10_5EU_v3.0`: 5EU.
+- `r10_4SU_v3.0`: 4SU or 4TU.
+- `r10_5EU_v2.0` (and `r9_5EU_v1.0` for R9): earlier 5EU models, without
+  a score reference: use them uncalibrated (step 4,
+  `--use-uncalibrated`).
 
 A GPU is recommended. Output columns:
 
