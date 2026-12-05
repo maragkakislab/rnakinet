@@ -4,3 +4,13 @@ requires = [
     "wheel"
 ]
 build-backend = "setuptools.build_meta"
+
+[tool.ruff]
+line-length = 79
+
+[tool.ruff.lint]
+# E/W: PEP 8 style, F: pyflakes, I: import sorting
+select = ["E", "W", "F", "I"]
+
+[tool.snakefmt]
+line_length = 79
