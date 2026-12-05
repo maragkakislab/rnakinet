@@ -50,12 +50,17 @@ import torch
 import torchmetrics
 from torch.nn.utils.rnn import pack_padded_sequence, pad_packed_sequence
 
-from rnakinet.models.model import Permute
-
 CHANNELS = (64, 128, 256)
 KERNEL = 9
 POOL = 3
 HIDDEN = 128
+
+
+class Permute(torch.nn.Module):
+    """(batch, channels, length) -> (batch, length, channels)."""
+
+    def forward(self, x):
+        return x.permute(0, 2, 1)
 
 
 class GradientReversal(torch.autograd.Function):

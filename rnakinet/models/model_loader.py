@@ -3,12 +3,10 @@ import importlib.util
 import os
 import sys
 
-from rnakinet.models.model import RNAkinet
 from rnakinet.models.model_v3 import RNAkinetV3
 
 arch_map = {
     'v3.0': RNAkinetV3,
-    'v2.0': RNAkinet,
 }
 
 
@@ -31,18 +29,18 @@ def get_arch(arch):
 
 def input_mode(arch_class):
     """How an architecture takes reads, set by its class (input_mode):
-    'padded' (zero-padded to --max-len; v2.0), 'unpadded' (one read at a
-    time; architectures outside the package) or 'variable' (padded to the
-    longest read of each batch, with the reads' lengths passed to the
-    model; v3.0)."""
+    'padded' (zero-padded to --max-len), 'unpadded' (one read at a time)
+    or 'variable' (padded to the longest read of each batch, with the
+    reads' lengths passed to the model; v3.0)."""
     return getattr(arch_class, 'input_mode', 'padded')
 
 
 def inference_lengths(arch_class):
     """An architecture's default inference --max-len (0: no limit) and
-    --crop (0: whole reads): v3.0 scores reads of any length, cut to their
-    first 200k samples; the others drop reads longer than 400k samples."""
-    return (getattr(arch_class, 'inference_max_len', 400000),
+    --crop (0: whole reads), set by its class (inference_max_len,
+    inference_crop; default 0, 0): v3.0 scores reads of any length, cut to
+    their first 200k samples."""
+    return (getattr(arch_class, 'inference_max_len', 0),
             getattr(arch_class, 'inference_crop', 0))
 
 RELEASES = 'https://github.com/maragkakislab/rnakinet/releases/download'
@@ -52,12 +50,6 @@ RELEASES = 'https://github.com/maragkakislab/rnakinet/releases/download'
 # (models-vX.Y releases), not in git; wheels include it, other installs
 # download it on first use (checkpoint_path).
 default_models = {
-    'r10_5EU_v2.0': {
-        'tip': '5EU, ONT R10 kit, RNAkinet v2 architecture',
-        'modification': '5EU',
-        'path': 'models/rnakinet_r10_5EU@v2.0.ckpt',
-        'arch': 'v2.0',
-    },
     'r10_5EU_v3.0': {
         'tip': '5EU, ONT R10 kit, RNAkinet v3 architecture',
         'modification': '5EU',
