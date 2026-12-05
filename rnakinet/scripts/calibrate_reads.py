@@ -6,6 +6,8 @@ rnakinet-sample-kinetics estimates labeled fractions from it."""
 import argparse
 import sys
 
+import numpy as np
+
 from rnakinet import calibration, kinetics, provenance
 from rnakinet.models.model_loader import (
     checkpoint_path, checkpoint_reference, default_models, load_checkpoint)
@@ -49,17 +51,20 @@ def main(argv=None):
             raise ValueError(f'{path} has no score reference; make one '
                              'with rnakinet-build-reference, or use '
                              'rnakinet-sample-kinetics --use-uncalibrated')
-        if 'signal_len' not in reads or reads['signal_len'].isna().any():
+        if reads['signal_len'].isna().any():
             raise ValueError('reads without signal_len: score them with '
                              'rnakinet-score-reads >= 3.0')
         if args.fit_column not in reads or \
                 reads[args.fit_column].dtype != bool:
             raise ValueError(f'--fit-column {args.fit_column!r} must be a '
                              'True/False column of the read table')
-        fit_rows = reads[args.fit_column].to_numpy()
+        # reads outside the model's length limits have no score: they
+        # are neither fitted nor given an llr
+        scored = reads['mod_score'].notna().to_numpy()
+        fit_rows = reads[args.fit_column].to_numpy() & scored
         if fit_rows.sum() < 1000:
-            raise ValueError(f'only {fit_rows.sum()} reads to fit the run '
-                             'on (need 1000)')
+            raise ValueError(f'only {fit_rows.sum()} scored reads to fit '
+                             'the run on (need 1000)')
     except ValueError as error:
         sys.exit(f'rnakinet-calibrate-reads: {error}')
 
@@ -67,8 +72,10 @@ def main(argv=None):
     lengths = reads['signal_len'].to_numpy()
     fit = calibration.fit_run(reference, scores[fit_rows],
                               lengths[fit_rows])
-    reads['llr'] = calibration.log_likelihood_ratio(reference, fit, scores,
-                                                    lengths)
+    llr = np.full(len(reads), np.nan)
+    llr[scored] = calibration.log_likelihood_ratio(
+        reference, fit, scores[scored], lengths[scored])
+    reads['llr'] = llr
     print(f'run fitted on {fit.reads} reads: alpha {fit.alpha:.3f}, '
           f'beta {fit.beta:.3f}', file=sys.stderr)
     reads.to_csv(args.output, sep='\t', index=False, float_format='%.6g')

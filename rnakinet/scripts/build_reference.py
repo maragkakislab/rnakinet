@@ -54,15 +54,16 @@ def main(argv=None):
             provenance.check_model(provenance.read_record(row.reads),
                                    sha256, row.reads, args.skip_model_check)
             reads = kinetics.read_reads(row.reads)
-            if 'signal_len' not in reads or \
-                    reads['signal_len'].isna().any():
+            if reads['signal_len'].isna().any():
                 raise ValueError(f'{row.reads}: reads without signal_len')
             if args.fit_column not in reads or \
                     reads[args.fit_column].dtype != bool:
                 raise ValueError(f'{row.reads}: no True/False column '
                                  f'{args.fit_column!r}')
-            reads = reads[reads[args.fit_column]]
-            print(f'{row.run}: {len(reads)} reads', file=sys.stderr)
+            # scored reads only (none outside the length limits)
+            reads = reads[reads[args.fit_column]
+                          & reads['mod_score'].notna()]
+            print(f'{row.run}: {len(reads)} scored reads', file=sys.stderr)
             values = (reads['mod_score'].to_numpy(),
                       reads['signal_len'].to_numpy())
             if row.kind == 'unlabeled':

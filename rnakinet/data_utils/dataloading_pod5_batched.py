@@ -438,34 +438,32 @@ class InferenceDataset(IterableDataset):
 
     def process_files_fully(self, files):
         for pod5_file in files:
-            try:
-                with Reader(pod5_file) as reader:
-                    selection = None
-                    if self.read_ids is not None:
-                        selection = [str(r) for r in reader.read_ids
-                                     if str(r) in self.read_ids]
-                        if not selection:
-                            continue
-                    for read in reader.reads(selection=selection):
-                        x = process_pod5_read(read, skip=self.skip)
-                        # max_len 0: no upper limit
-                        if ((self.max_len and len(x) > self.max_len)
-                                or len(x) < self.min_len):
-                            continue
-                        x = crop_read(x, self.crop)
-                        identifier = {
-                            'file': str(pod5_file),
-                            'readid': str(read.read_id),
-                            # the whole read's samples, before --skip
-                            'signal_len': int(read.num_samples),
-                        }
-                        if self.pad_reads:
-                            yield pad_read_with_zeros(x.reshape(-1, 1).swapaxes(0, 1), max_len=self.max_len), identifier
-                        else:
-                            yield x.reshape(-1, 1).swapaxes(0, 1), identifier
-            except OSError as error:
-                print(error)
-                continue
+            with Reader(pod5_file) as reader:
+                selection = None
+                if self.read_ids is not None:
+                    selection = [str(r) for r in reader.read_ids
+                                 if str(r) in self.read_ids]
+                    if not selection:
+                        continue
+                for read in reader.reads(selection=selection):
+                    # length after --skip, checked before the signal is
+                    # loaded; max_len 0: no upper limit
+                    n = max(read.num_samples - self.skip, 0)
+                    if ((self.max_len and n > self.max_len)
+                            or n < self.min_len):
+                        continue
+                    x = process_pod5_read(read, skip=self.skip)
+                    x = crop_read(x, self.crop)
+                    identifier = {
+                        'file': str(pod5_file),
+                        'readid': str(read.read_id),
+                        # the whole read's samples, before --skip
+                        'signal_len': int(read.num_samples),
+                    }
+                    if self.pad_reads:
+                        yield pad_read_with_zeros(x.reshape(-1, 1).swapaxes(0, 1), max_len=self.max_len), identifier
+                    else:
+                        yield x.reshape(-1, 1).swapaxes(0, 1), identifier
 
     def __iter__(self):
         return self.process_files_fully(self.files)

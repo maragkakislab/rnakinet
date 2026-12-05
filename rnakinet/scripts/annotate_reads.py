@@ -1,11 +1,14 @@
-"""The read table: every read scored by rnakinet-score-reads, with its
-features (e.g. transcript, gene) from a read assignment table (any
+"""The read table: every read of rnakinet-score-reads (scored or not), with
+its features (e.g. transcript, gene) from a read assignment table (any
 tool) or from a transcriptome alignment, and whether it is assigned.
 Input of rnakinet-calibrate-reads and rnakinet-sample-kinetics."""
 import argparse
 import sys
 
 from rnakinet import kinetics, provenance
+
+# warn when a smaller share of the reads is assigned
+MIN_ASSIGNED = 0.5
 
 
 def warn(message):
@@ -68,29 +71,24 @@ def main(argv=None):
 
     reads = kinetics.annotate_reads(predictions, assignments)
     assigned = int(reads['assigned'].sum())
-    listed = int(assignments.drop(columns='read_id').notna().any(axis=1)
-                 .sum())
-    unscored = listed - assigned
-    print(f'{len(reads)} scored reads, {assigned} assigned; {unscored} of '
-          f'{listed} assigned reads were not scored', file=sys.stderr)
+    share = assigned / len(reads) if len(reads) else 0.0
+    print(f'{assigned} of {len(reads)} reads assigned ({share:.1%}); '
+          f'{int(reads["mod_score"].notna().sum())} scored',
+          file=sys.stderr)
     if assigned == 0:
-        sys.exit('rnakinet-annotate-reads: no scored read is assigned: '
-                 'check that the read ids match')
-    if unscored > 0.05 * listed:
-        warn('over 5% of the assigned reads were not scored: read counts '
-             'cover only the scored reads, so they understate expression '
-             '(rnakinet-differential-kinetics tests read counts)')
-    if 'signal_len' not in reads.columns:
-        warn('the reads have no signal_len (scored by rnakinet < 3.0): '
-             'they cannot be calibrated')
+        sys.exit('rnakinet-annotate-reads: no read is assigned: check '
+                 'that the read ids match')
+    if share < MIN_ASSIGNED:
+        warn(f'only {share:.1%} of the reads are assigned: check that the '
+             'assignments are of these reads (same run and basecalling)')
     reads.to_csv(args.output, sep='\t', index=False)
     provenance.write_record(
         args.output, provenance.read_record(args.reads), 'annotate_reads',
         {'reads': args.reads,
          'assignments': args.assignments or args.transcriptome_bam,
          'annotation': args.gtf or args.transcript_gene_table,
-         'reads_scored': len(reads), 'reads_assigned': assigned,
-         'assigned_not_scored': unscored})
+         'reads_total': len(reads), 'reads_assigned': assigned,
+         'share_assigned': share})
 
 
 if __name__ == '__main__':

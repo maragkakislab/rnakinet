@@ -11,7 +11,7 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 from rnakinet.data_utils.dataloading_pod5_batched import (
-    InferenceDataset, collate_variable, pod5_read_ids, read_id_set)
+    InferenceDataset, collate_variable, read_id_set)
 from rnakinet.data_utils.workers import worker_init_fn_inference
 from rnakinet import provenance
 from rnakinet.models.model_loader import (
@@ -19,26 +19,78 @@ from rnakinet.models.model_loader import (
     input_mode, load_checkpoint)
 
 
+def fail(message):
+    sys.exit(f'rnakinet-score-reads: {message}')
+
+
+def pod5_files(paths):
+    """The POD5 files of the given files and directories (searched
+    recursively). A file reached twice (by real path) is an error: the
+    inputs overlap."""
+    reached = {}
+    for input_path in paths:
+        if os.path.isdir(input_path):
+            found = [os.path.join(root, name)
+                     for root, _, names in os.walk(input_path)
+                     for name in names if name.lower().endswith('.pod5')]
+        elif os.path.isfile(input_path):
+            found = ([input_path] if input_path.lower().endswith('.pod5')
+                     else [])
+        else:
+            fail(f'{input_path} is not a file or directory')
+        for path in sorted(found):
+            reached.setdefault(os.path.realpath(path), []).append(
+                (input_path, path))
+    for real, via in reached.items():
+        if len(via) > 1:
+            fail(f'{real} is reached more than once (from '
+                 + ', '.join(i for i, _ in via) + '): give each POD5 '
+                 'file once')
+    return [via[0][1] for via in reached.values()]
+
+
+def read_inventory(files):
+    """Every read of the POD5 files: read_id, signal_len (its samples)
+    and file, from the files' read tables (no signal is loaded). An
+    unreadable file or a read id in more than one file is an error."""
+    import uuid
+
+    from pod5 import Reader
+
+    parts = []
+    for path in files:
+        try:
+            with Reader(path) as reader:
+                table = reader.read_table.read_all().select(
+                    ['read_id', 'num_samples'])
+        except Exception as error:
+            fail(f'cannot read POD5 file {path}: {error}')
+        parts.append(pd.DataFrame({
+            'read_id': [str(uuid.UUID(bytes=b))
+                        for b in table.column('read_id').to_pylist()],
+            'signal_len': table.column('num_samples').to_numpy()
+            .astype('int64'),
+            'file': path}))
+    reads = pd.concat(parts, ignore_index=True)
+    repeated = reads[reads['read_id'].duplicated(keep=False)]
+    if len(repeated):
+        first = repeated['read_id'].iloc[0]
+        where = repeated.loc[repeated['read_id'] == first, 'file']
+        fail(f'{repeated["read_id"].nunique()} read ids are in the POD5 '
+             f'files more than once, e.g. {first} in '
+             + ', '.join(where) + ': give each read once')
+    return reads
+
+
 def run(args):
     print('CUDA', torch.cuda.is_available(), file=sys.stderr)
 
-    files = []
-    for input_path in args.path:
-        if os.path.isdir(input_path):
-            # If the input path is a directory, search recursively for POD5 files.
-            for root, _, filenames in os.walk(input_path):
-                for fname in filenames:
-                    if fname.lower().endswith('.pod5'):
-                        files.append(os.path.join(root, fname))
-        elif os.path.isfile(input_path):
-            if input_path.lower().endswith('.pod5'):
-                files.append(input_path)
-        else:
-            raise Exception(f'Path {input_path} is not a valid file or directory')
-
+    files = pod5_files(args.path)
     print(f'Number of pod5 files found: {len(files)}', file=sys.stderr)
     if len(files) == 0:
-        raise Exception(f'No pod5 files found')
+        fail('no POD5 files found')
+    inventory = read_inventory(files)
+    reads_in_files = len(inventory)
 
     # Load model path and architecture based on param choice.
     if args.model_name:
@@ -88,14 +140,20 @@ def run(args):
     read_ids = None
     if args.read_ids:
         read_ids = read_id_set(args.read_ids)
+        inventory = inventory[inventory['read_id'].isin(read_ids)]
         # report missing reads: a wrong --path or ids file would otherwise
         # silently give fewer predictions
-        found = sum(r in read_ids for f in files for r in pod5_read_ids(f))
+        found = len(inventory)
         print(f'Found {found} of {len(read_ids)} listed reads in the POD5 '
               f'files', file=sys.stderr)
         if found == 0:
-            raise Exception(f'None of the reads in {args.read_ids} are in '
-                            f'the POD5 files')
+            fail(f'none of the reads in {args.read_ids} are in the POD5 '
+                 'files')
+    # reads outside the length limits are written unscored
+    kept = (inventory['signal_len'] - args.skip).clip(lower=0)
+    too_short = kept < args.min_len
+    too_long = (kept > args.max_len) if args.max_len \
+        else pd.Series(False, index=inventory.index)
     dset = InferenceDataset(files=files, max_len=args.max_len,
                             min_len=args.min_len, skip=args.skip,
                             crop=args.crop,
@@ -110,7 +168,7 @@ def run(args):
         collate_fn=collate_variable if mode == 'variable' else None,
     )
 
-    id_to_pred, id_to_len = {}, {}
+    id_to_pred = {}
     with torch.no_grad():
         for batch in tqdm(dataloader):
             device = ('cuda' if torch.cuda.is_available()
@@ -122,25 +180,35 @@ def run(args):
                 inputs, ids = batch
                 outputs = model(inputs.to(device))
 
-            readid_probs = zip(ids['readid'], outputs.cpu().numpy(),
-                               ids['signal_len'])
-            for readid, probab, length in readid_probs:
+            for readid, probab in zip(ids['readid'],
+                                      outputs.cpu().numpy()):
                 assert len(probab) == 1
                 id_to_pred[readid] = probab[0]
-                id_to_len[readid] = int(length)
 
-    if not id_to_pred:
-        upper = (f'--skip + --max-len = {args.skip + args.max_len}'
-                 if args.max_len else 'no upper limit')
-        warnings.warn(
-            'no reads passed the length filter (between --skip + --min-len '
-            f'= {args.skip + args.min_len} and {upper} signal samples); '
-            'writing an empty table')
-    # signal_len: the read's length in signal samples, for the
+    # every read, scored or not (mod_score empty outside the length
+    # limits); signal_len: the read's length in signal samples, for the
     # length-aware calibration (rnakinet-calibrate-reads)
-    df = pd.DataFrame({'read_id': list(id_to_pred),
-                       'mod_score': list(id_to_pred.values()),
-                       'signal_len': [id_to_len[r] for r in id_to_pred]})
+    df = pd.DataFrame({'read_id': inventory['read_id'].to_numpy(),
+                       'mod_score': inventory['read_id'].map(id_to_pred)
+                       .to_numpy(dtype=float),
+                       'signal_len': inventory['signal_len'].to_numpy()})
+    scored = int(df['mod_score'].notna().sum())
+    short, long = int(too_short.sum()), int(too_long.sum())
+    missed = len(df) - scored - short - long
+    print(f'{len(df)} reads: {scored} scored, {short} too short, {long} too '
+          f'long', file=sys.stderr)
+    if missed:
+        warnings.warn(f'{missed} reads within the length limits were not '
+                      'scored')
+    if len(df) - scored > 0.2 * len(df):
+        limits = f'at least {args.skip + args.min_len}'
+        if args.max_len:
+            limits += f' and at most {args.skip + args.max_len}'
+        warnings.warn(
+            f'{len(df) - scored} of {len(df)} reads are outside the length '
+            f'limits ({limits} signal samples: --skip, --min-len, '
+            '--max-len) and are written unscored: check that the data '
+            'suit the model')
     df.to_csv(args.output, index=False)
     provenance.write_record(args.output, None, 'score_reads', {
         'model_name': args.model_name,
@@ -158,11 +226,15 @@ def run(args):
         'skip': args.skip,
         'crop': args.crop,
         'batch_size': args.batch_size,
-        'reads_scored': len(df),
+        'reads_in_pod5_files': reads_in_files,
+        'reads_written': len(df),
+        'reads_scored': scored,
+        'reads_too_short': short,
+        'reads_too_long': long,
     })
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(
         description='Score the reads in POD5 files: the evidence that each '
                     'read is labeled',
@@ -174,8 +246,8 @@ def main():
     parser.add_argument('--pod5-files', type=str, required=False, nargs='+', help=argparse.SUPPRESS)
     parser.add_argument('--path', type=str, required=False, nargs='+', help='Paths to POD5 files or directories containing POD5 files') # TODO change from pod5 files to something that can include fast5 (and add fast5 support)
     parser.add_argument('--read-ids', type=str,
-                        help='File with one read id per line: predict only '
-                             'these reads')
+                        help='File with one read id per line: the table '
+                             'has only these reads')
    
     # model options
     model_group = parser.add_mutually_exclusive_group(required=True)
@@ -192,9 +264,10 @@ def main():
     
     # output
     parser.add_argument('--output', type=str, required=True,
-                        help='output csv (read_id, mod_score, signal_len); '
-                             'a record of the model and options is written '
-                             'next to it (<output>.json)')
+                        help='output csv (read_id, mod_score, signal_len): '
+                             'every read, mod_score empty for reads outside '
+                             'the length limits; a record of the model and '
+                             'options is written next to it (<output>.json)')
 
     # inference params
     parser.add_argument('--max-workers', type=int, default=16, help='Maximum number of workers for data loading (default: %(default)s)')
@@ -213,7 +286,7 @@ def main():
                              'and v2.0)')
     parser.add_argument('--use-cpu', action='store_true', help='Use CPU for computation instead of GPU')
     
-    args = parser.parse_args(sys.argv[1:])
+    args = parser.parse_args(argv)
 
     # warnings and checks
     if args.pod5_files:

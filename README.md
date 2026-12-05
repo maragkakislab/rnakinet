@@ -54,12 +54,22 @@ Packaged models (ONT R10 direct RNA):
   a score reference: use them uncalibrated (step 4,
   `--use-uncalibrated`).
 
-A GPU is recommended. Output columns:
+A GPU is recommended. The table has every read of the POD5 files (with
+`--read-ids`, every listed read found in them):
 
 - `read_id`
 - `mod_score`: score from 0 (unlabeled) to 1 (labeled). A score is
-  evidence, not a call: step 3 calibrates it.
+  evidence, not a call: step 3 calibrates it. Empty for reads outside
+  the model's length limits (`--skip`, `--min-len`, `--max-len`; for v3.0
+  models, reads under 10,000 signal samples): they are counted for
+  expression but not for kinetics.
 - `signal_len`: read length in signal samples.
+
+The counts of scored, too short and too long reads are reported and
+recorded; a warning is given when over 20% of the reads are not scored.
+A POD5 file reached twice (e.g. a directory and a file in it), a read
+id in more than one file and an unreadable file are errors. Tables of
+rnakinet < 3.0 are not accepted by the later steps: rescore them.
 
 ## 2. Annotate reads
 
@@ -104,9 +114,10 @@ rnakinet-annotate-reads \
     --output reads.tsv
 ```
 
-The read table has every scored read: the feature columns (empty for
+The read table has every read of step 1: the feature columns (empty for
 reads without one), `mod_score`, `signal_len` and `assigned` (True if
-the read has a feature).
+the read has a feature). The share of reads assigned is reported; below
+50%, a warning asks to check that the assignments are of these reads.
 
 ## 3. Calibrate reads
 
@@ -120,7 +131,8 @@ rnakinet-calibrate-reads \
 - `--model-name` or `--model-path`: the model that scored the reads
   (step 1); its checkpoint holds the model's score reference.
 - `--fit-column`: True/False column of the read table selecting the
-  reads the run is fitted on (default `assigned`).
+  reads the run is fitted on (default `assigned`). Only scored reads are
+  fitted and get an `llr`.
 - `--skip-model-check`: proceed although the reads' record names another
   model or is missing.
 
@@ -160,18 +172,19 @@ rnakinet-sample-kinetics \
 - `--feature`: the read table column to count reads by, e.g.
   `transcript` or `gene`; run once per feature for several tables.
 - `--tl`: labeling time in hours.
-- `--use-uncalibrated`: count reads with a score above 0.5 as labeled
-  instead of using `llr` (e.g. for models without a score reference).
-  These fractions are biased (see step 3).
+- `--use-uncalibrated`: count scored reads with a score above 0.5 as
+  labeled instead of using `llr` (e.g. for models without a score
+  reference). These fractions are biased (see step 3).
 
 Output columns (one row per feature):
 
 - the feature, e.g. `gene`; other read table columns with one value per
   feature, e.g. `gene_name`.
-- `reads`: number of reads.
+- `reads`: number of reads, scored or not (expression).
+- `reads_scored`: reads with a score; the columns below use only these.
 - `reads_labeled`: reads with a score above 0.5.
 - `mean_score`
-- `fraction_called`: reads_labeled / reads.
+- `fraction_called`: reads_labeled / reads_scored.
 - `fraction_labeled`: the maximum likelihood labeled fraction from the
   reads' `llr`; with `--use-uncalibrated`, fraction_called.
 - calibrated only: `var_fraction_labeled` (its variance), and
@@ -195,7 +208,8 @@ Sample sheet (tab-separated):
 - `sample`: the sample name.
 - `condition`: its condition.
 - `path`: the sample's table from step 4 (all of the same feature, and
-  all calibrated or all `--use-uncalibrated`).
+  all calibrated or all `--use-uncalibrated`; tables of rnakinet < 3.0,
+  without `reads_scored`, are refused).
 - `tl` (optional): labeling time in hours; or `--tl` for all samples.
 - `norm` (optional): relative scaling of each library that restores global
   differences DESeq2 normalization removes, e.g. total RNA per cell when
@@ -213,6 +227,9 @@ rnakinet-differential-kinetics \
     --output-comparison comparison.tsv
 ```
 
+`--min-reads`: keep features with at least this many scored reads in
+every sample (default 1). Expression is tested on all their reads.
+
 `rates.tsv`, per feature and condition (long format):
 
 - `decay_rate`, `sd_decay_rate`: mean and SD of the samples' decay rates.
@@ -224,7 +241,7 @@ rnakinet-differential-kinetics \
 
 - `log2fc_*`, `var_log2fc_*`, `p_*`, `padj_*`: log2 fold change, its
   variance, p-value and Benjamini-Hochberg adjusted p-value, for:
-  - `expression`: DESeq2 test of the read counts.
+  - `expression`: DESeq2 test of the read counts (all reads).
   - `decay_rate`: binomial model of the labeled reads (complementary
     log-log link; the effective counts of calibrated tables) with
     replicate variation (dispersion moderated across genes). Half-lives
@@ -251,10 +268,11 @@ reads = kinetics.annotate_reads(
     kinetics.read_assignments('assignments.tsv'))
 reference = model_loader.checkpoint_reference(
     model_loader.load_checkpoint('model.ckpt'))
-fit = calibration.fit_run(reference, reads['mod_score'],
-                          reads['signal_len'])
-reads['llr'] = calibration.log_likelihood_ratio(
-    reference, fit, reads['mod_score'], reads['signal_len'])
+scored = reads[reads['mod_score'].notna()]
+fit = calibration.fit_run(reference, scored['mod_score'],
+                          scored['signal_len'])
+reads.loc[scored.index, 'llr'] = calibration.log_likelihood_ratio(
+    reference, fit, scored['mod_score'], scored['signal_len'])
 genes = kinetics.add_rates(kinetics.count_reads(reads, 'gene'), tl=2)
 
 long = kinetics.load_samples(kinetics.read_sample_sheet('samples.tsv'))

@@ -122,11 +122,13 @@ def scored_run(path, rng, truth, alpha, beta, sha256, reads=600,
                unassigned=300):
     """score-reads output (with its record) and an assignment table:
     reads per feature of known labeled fraction, plus unassigned reads
-    (all unlabeled)."""
+    (all unlabeled); every 10th read is outside the length limits
+    (no score)."""
     codes = np.repeat(np.arange(len(truth)), reads)
     lab = np.r_[rng.random(len(codes)) < truth[codes],
                 np.zeros(unassigned, bool)]
     scores, lengths = simulate(rng, len(lab), lab, alpha, beta)
+    scores[::10] = np.nan
     ids = [f'{path.stem}_{i}' for i in range(len(lab))]
     pd.DataFrame({'read_id': ids, 'mod_score': scores,
                   'signal_len': lengths}).to_csv(path, index=False)
@@ -171,14 +173,18 @@ def test_commands(models, tmp_path):
     assert np.allclose(k['fraction_labeled'], truth, atol=0.04)
     assert np.allclose(k['decay_rate'],
                        -np.log1p(-k['fraction_labeled']) / 2)
-    assert (k['reads_effective'] < k['reads']).all()
+    assert (k['reads_effective'] < k['reads_scored']).all()
+    # all reads count; a tenth are not scored
+    assert (k['reads'] == 3000).all()
+    assert (k['reads_scored'] == 2700).all()
     reads = kinetics.read_reads(tmp_path / 's.cal.tsv')
-    assert len(reads) == 9300 and reads['llr'].notna().all()
+    assert len(reads) == 9300
+    assert (reads['llr'].notna() == reads['mod_score'].notna()).all()
     record = json.load(open(tmp_path / 's.gene.tsv.json'))
     assert list(record) == ['score_reads', 'annotate_reads',
                             'calibrate_reads', 'sample_kinetics']
     fit = record['calibrate_reads']
-    assert fit['reads_fitted'] == 9000 and fit['model_check'] == \
+    assert fit['reads_fitted'] == 8100 and fit['model_check'] == \
         'same weights'
     assert len(fit['labeled_share']) == 16
 
@@ -219,7 +225,16 @@ def test_differential_uses_effective_counts(models, tmp_path):
                      'path': str(tmp_path / f's{i}.gene.tsv')})
     sheet = pd.DataFrame(rows)
     long = kinetics.load_samples(sheet, tl=3)
-    assert (long['reads_effective'] < long['reads']).all()
+    assert (long['reads_effective'] < long['reads_scored']).all()
+    # --min-reads counts scored reads (1350 of each gene's 1500)
+    assert kinetics.load_samples(sheet, tl=3, min_reads=1400).empty
+    # kinetics tables without reads_scored (rnakinet < 3.0) are refused
+    old = pd.read_csv(tmp_path / 's0.gene.tsv', sep='\t')
+    old.drop(columns='reads_scored').to_csv(tmp_path / 'old.tsv',
+                                             sep='\t', index=False)
+    with pytest.raises(ValueError, match='reads_scored'):
+        kinetics.load_samples(sheet.assign(path=str(tmp_path / 'old.tsv')),
+                              tl=3)
     decay = kinetics.decay_test(kinetics.sample_rates(long), 'A', 'B')
     # doubled labeled fractions: log2 fold change of the decay rate ~ 1+
     assert (decay['log2fc_decay_rate'] > 0.7).all()

@@ -25,7 +25,8 @@ def main(argv=None):
                              'a tl in the sheet')
     parser.add_argument('--min-reads', type=int, default=1,
                         help='keep transcripts/genes with at least this '
-                             'many reads in every sample (default 1)')
+                             'many scored reads in every sample (default '
+                             '1); expression is tested on all their reads')
     parser.add_argument('--n-cpus', type=int,
                         help='CPUs for DESeq2 (default: all)')
     parser.add_argument('--output-rates', required=True,

@@ -32,9 +32,11 @@ def sample(tmp_path):
     write_bam(tmp_path / 's.bam', [
         ('r1', 0, 0), ('r2', 0, 0), ('r3', 1, 0), ('r3', 0, 256),
         ('r4', 1, 2048), ('r5', 1, 4), ('r7', 1, 0)])
+    # r7: outside the length limits, not scored
     pd.DataFrame({
-        'read_id': ['r1', 'r2', 'r3', 'r4', 'r5', 'r6'],
-        'mod_score': [.9, .2, .7, .9, .9, .9],
+        'read_id': ['r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7'],
+        'mod_score': [.9, .2, .7, .9, .9, .9, np.nan],
+        'signal_len': [20000] * 6 + [6000],
     }).to_csv(tmp_path / 'p.csv', index=False)
     # unversioned ids: matched without the BAM's versions
     pd.DataFrame({'transcript': ['ENST01', 'ENST02'],
@@ -78,11 +80,13 @@ def annotated(sample):
 
 def test_annotate(sample):
     reads = annotated(sample)
-    # every scored read; r7 aligned but not scored; r4-r6 not assigned
-    assert reads['read_id'].tolist() == ['r1', 'r2', 'r3', 'r4', 'r5', 'r6']
-    assert reads['assigned'].tolist() == [True] * 3 + [False] * 3
+    # every read, scored or not (r7); r4-r6 not assigned
+    assert reads['read_id'].tolist() == ['r1', 'r2', 'r3', 'r4', 'r5', 'r6',
+                                         'r7']
+    assert reads['assigned'].tolist() == [True] * 3 + [False] * 3 + [True]
     assert list(reads.columns) == ['read_id', 'transcript', 'gene',
-                                   'gene_name', 'mod_score', 'assigned']
+                                   'gene_name', 'mod_score', 'signal_len',
+                                   'assigned']
 
 
 def test_counts(sample):
@@ -90,18 +94,22 @@ def test_counts(sample):
     tx = kinetics.add_rates(kinetics.count_reads(reads, 'transcript',
                                                  calibrated=False), 2)
     assert list(tx.columns) == ['transcript', 'gene', 'gene_name', 'reads',
-                                'reads_labeled', 'mean_score',
-                                'fraction_called', 'fraction_labeled',
-                                'decay_rate', 'half_life']
+                                'reads_scored', 'reads_labeled',
+                                'mean_score', 'fraction_called',
+                                'fraction_labeled', 'decay_rate',
+                                'half_life']
     assert tx['decay_rate'].iloc[0] == pytest.approx(np.log(2) / 2)
-    assert tx['reads'].tolist() == [2, 1]
+    # all reads for expression; fractions from the scored ones
+    assert tx['reads'].tolist() == [2, 2]
+    assert tx['reads_scored'].tolist() == [2, 1]
+    assert tx['mean_score'].iloc[1] == pytest.approx(0.7)
     assert tx['half_life'].iloc[0] == pytest.approx(2)
     assert np.isnan(tx['half_life'].iloc[1])
     # transcript has two values for G1: not kept
     gene = kinetics.add_rates(kinetics.count_reads(reads, 'gene',
                                                    calibrated=False), 2)
-    assert gene[['gene', 'gene_name', 'reads', 'reads_labeled']].values \
-        .tolist() == [['G1', 'A', 3, 2]]
+    assert gene[['gene', 'gene_name', 'reads', 'reads_scored',
+                 'reads_labeled']].values.tolist() == [['G1', 'A', 4, 3, 2]]
     with pytest.raises(ValueError, match='feature'):
         kinetics.count_reads(reads, 'exon', calibrated=False)
     with pytest.raises(ValueError, match='llr'):
@@ -110,7 +118,8 @@ def test_counts(sample):
 
 def test_any_feature(tmp_path):
     preds = pd.DataFrame({'read_id': ['a', 'b', 'c', 'd'],
-                          'mod_score': [.9, .1, .8, .9]})
+                          'mod_score': [.9, .1, .8, .9],
+                          'signal_len': [20000] * 4})
     # e.g. genes from featureCounts on a genome alignment; d unassigned
     pd.DataFrame({'read_id': ['a', 'b', 'c', 'd'],
                   'locus': ['L1', 'L1', 'L2', None]}).to_csv(
@@ -119,8 +128,8 @@ def test_any_feature(tmp_path):
         preds, kinetics.read_assignments(tmp_path / 'a.tsv'))
     assert reads['assigned'].tolist() == [True, True, True, False]
     counts = kinetics.count_reads(reads, 'locus', calibrated=False)
-    assert counts.values.tolist() == [['L1', 2, 1, 0.5],
-                                      ['L2', 1, 1, 0.8]]
+    assert counts.values.tolist() == [['L1', 2, 2, 1, 0.5],
+                                      ['L2', 1, 1, 1, 0.8]]
     pd.DataFrame({'read_id': ['a', 'a'], 'gene': ['G1', 'G2']}).to_csv(
         tmp_path / 'dup.tsv', sep='\t', index=False)
     with pytest.raises(ValueError, match='more than once'):
@@ -128,12 +137,16 @@ def test_any_feature(tmp_path):
 
 
 def test_old_predictions(tmp_path):
-    """rnakinet < 3 tables: renamed score column, calls ignored."""
+    """Tables of rnakinet < 3.0 (old score column, or no signal_len) lack
+    the reads that were not scored: refused."""
     pd.DataFrame({'read_id': ['a'], '5eu_mod_score': [0.7],
                   '5eu_modified_prediction': [True]}).to_csv(
         tmp_path / 'old.csv', index=False)
-    preds = kinetics.read_predictions(tmp_path / 'old.csv')
-    assert list(preds.columns) == ['read_id', 'mod_score']
+    pd.DataFrame({'read_id': ['a'], 'mod_score': [0.7]}).to_csv(
+        tmp_path / 'nolen.csv', index=False)
+    for name in ('old.csv', 'nolen.csv'):
+        with pytest.raises(ValueError, match='rnakinet < 3.0'):
+            kinetics.read_predictions(tmp_path / name)
 
 
 def test_bad_table(sample):
@@ -152,8 +165,8 @@ def test_commands(sample, capsys):
         '--transcript-gene-table', str(sample / 't.tsv'),
         '--output', str(sample / 'reads.tsv')])
     err = capsys.readouterr().err
-    assert '6 scored reads, 3 assigned; 1 of 4 assigned reads' in err
-    assert 'over 5%' in err          # r7: 1 of 4 assigned reads
+    assert '4 of 7 reads assigned (57.1%); 6 scored' in err
+    assert 'only' not in err                     # above 50% assigned
     for feature in ('transcript', 'gene'):
         sample_kinetics.main([
             '--reads', str(sample / 'reads.tsv'), '--feature', feature,
@@ -199,7 +212,8 @@ def simulate(tmp_path, tl_in_sheet):
         n = rng.poisson(mu) + 5
         k = rng.binomial(n, 1 - 2 ** (-3 / h))
         pd.DataFrame({'gene': [f'G{i}' for i in range(n_ids)],
-                      'reads': n, 'reads_labeled': k}).to_csv(
+                      'reads': n, 'reads_scored': n,
+                      'reads_labeled': k}).to_csv(
             tmp_path / f'{sample}.tsv', sep='\t', index=False)
         rows.append({'sample': sample, 'condition': condition,
                      'path': str(tmp_path / f'{sample}.tsv')})
@@ -313,7 +327,8 @@ def test_decay_test_fraction_zero():
             if cond == 't' and gene == 'g1':
                 k = 4e-16 * 40
             rows.append({'sample': f'{cond}{rep}', 'condition': cond,
-                         'gene': gene, 'reads': 50, 'reads_labeled': 10,
+                         'gene': gene, 'reads': 50, 'reads_scored': 50,
+                         'reads_labeled': 10,
                          'reads_effective': 40.0,
                          'reads_labeled_effective': k,
                          'tl': 2.0, 'norm': 1.0})

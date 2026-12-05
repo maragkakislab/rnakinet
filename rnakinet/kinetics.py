@@ -45,8 +45,6 @@ import re
 import numpy as np
 import pandas as pd
 
-# Score column of rnakinet < 3
-_OLD_COLUMNS = {'5eu_mod_score': 'mod_score'}
 _VERSION = re.compile(r'\.\d+$')
 # A read is called labeled above this score (fraction_called and
 # uncalibrated fractions)
@@ -54,7 +52,8 @@ THRESHOLD = 0.5
 # Columns of the read and kinetics tables (not feature names)
 _READ_COLUMNS = ['mod_score', 'signal_len', 'assigned', 'llr']
 _RESERVED = {'read_id', 'mod_score', 'mod_prediction', 'signal_len',
-             'assigned', 'llr', 'reads', 'reads_labeled', 'mean_score',
+             'assigned', 'llr', 'reads', 'reads_scored', 'reads_labeled',
+             'mean_score',
              'fraction_called', 'reads_effective',
              'reads_labeled_effective', 'var_fraction_labeled',
              'fraction_labeled', 'decay_rate', 'half_life', 'sample',
@@ -66,15 +65,19 @@ _EFFECTIVE = ['reads_effective', 'reads_labeled_effective']
 # 1. Per sample
 
 def read_predictions(path):
-    """Read ids, scores and (if present) signal lengths from
-    rnakinet-score-reads output (columns read_id, mod_score, signal_len;
-    older tables' calls are ignored)."""
-    preds = pd.read_csv(path).rename(columns=_OLD_COLUMNS)
+    """Read ids, scores (empty for reads outside the length limits) and
+    signal lengths from rnakinet-score-reads output (columns read_id,
+    mod_score, signal_len). Tables of rnakinet < 3.0 (5eu_mod_score, no
+    signal_len) are refused: they lack the reads that were not scored."""
+    preds = pd.read_csv(path)
+    if '5eu_mod_score' in preds.columns or 'signal_len' not in preds:
+        raise ValueError(f'{path}: scored by rnakinet < 3.0 (no '
+                         'signal_len, and no rows for the reads it did not '
+                         'score): rescore with rnakinet-score-reads')
     missing = {'read_id', 'mod_score'} - set(preds.columns)
     if missing:
         raise ValueError(f'{path}: missing column(s) {sorted(missing)}')
-    return preds[['read_id', 'mod_score']
-                 + (['signal_len'] if 'signal_len' in preds else [])]
+    return preds[['read_id', 'mod_score', 'signal_len']]
 
 
 def read_assignments(path):
@@ -97,15 +100,15 @@ def read_assignments(path):
 
 
 def annotate_reads(predictions, assignments):
-    """The read table: every scored read with the assignment columns
-    (empty for reads not in the assignments), mod_score, signal_len (if
-    scored with it) and assigned (True if any assignment column is
+    """The read table: every read of the predictions (scored or not) with
+    the assignment columns (empty for reads not in the assignments),
+    mod_score, signal_len and assigned (True if any assignment column is
     non-empty)."""
     features = [c for c in assignments.columns if c != 'read_id']
     reads = predictions.merge(assignments, on='read_id', how='left')
     reads['assigned'] = reads[features].notna().any(axis=1)
-    scored = [c for c in ('mod_score', 'signal_len') if c in reads]
-    return reads[['read_id'] + features + scored + ['assigned']]
+    return reads[['read_id'] + features
+                 + ['mod_score', 'signal_len', 'assigned']]
 
 
 def read_reads(path):
@@ -113,15 +116,15 @@ def read_reads(path):
     feature columns as text, mod_score, signal_len, assigned and llr
     typed."""
     reads = pd.read_csv(path, sep='\t', dtype=str)
-    missing = {'read_id', 'mod_score', 'assigned'} - set(reads.columns)
+    missing = ({'read_id', 'mod_score', 'signal_len', 'assigned'}
+               - set(reads.columns))
     if missing:
         raise ValueError(f'{path}: missing column(s) {sorted(missing)}; '
                          'make it with rnakinet-annotate-reads')
     for column in ('mod_score', 'llr'):
         if column in reads:
             reads[column] = reads[column].astype(float)
-    if 'signal_len' in reads:
-        reads['signal_len'] = reads['signal_len'].astype(float)
+    reads['signal_len'] = reads['signal_len'].astype(float)
     for column in reads.columns:
         values = set(reads[column].dropna().unique())
         if column == 'assigned' or (values and values <= {'True',
@@ -135,52 +138,61 @@ def read_reads(path):
 
 def count_reads(reads, feature, calibrated=True):
     """Per value of a feature column of a read table (e.g. transcript or
-    gene): reads, reads_labeled (score above THRESHOLD) and mean_score.
-    Reads without the feature are left out. Other columns with one value
-    per feature (e.g. gene_name per gene) are kept. Calibrated (needs
-    the llr column, rnakinet-calibrate-reads): also each feature's
-    maximum likelihood labeled fraction from its reads' llr, as
-    reads_effective and reads_labeled_effective (binomial counts with
-    the estimate's variance) and var_fraction_labeled."""
+    gene): reads (all its reads, scored or not: expression),
+    reads_scored, and from the scored reads reads_labeled (score above
+    THRESHOLD) and mean_score. Reads without the feature are left out.
+    Other columns with one value per feature (e.g. gene_name per gene)
+    are kept. Calibrated (needs the llr column, rnakinet-calibrate-reads):
+    also each feature's maximum likelihood labeled fraction from its
+    scored reads' llr, as reads_effective and reads_labeled_effective
+    (binomial counts with the estimate's variance) and
+    var_fraction_labeled (empty without scored reads)."""
     if feature not in reads.columns or feature in _RESERVED:
         raise ValueError(f'no feature column {feature!r} in the reads')
     if calibrated and 'llr' not in reads.columns:
         raise ValueError('the reads have no llr column: calibrate them '
                          'with rnakinet-calibrate-reads')
     reads = reads.dropna(subset=[feature]).assign(
+        _scored=lambda x: x['mod_score'].notna(),
         _called=lambda x: x['mod_score'] > THRESHOLD)
-    others = [c for c in reads.columns
-              if c not in _RESERVED and c not in (feature, '_called')]
+    others = [c for c in reads.columns if c not in _RESERVED
+              and c not in (feature, '_scored', '_called')]
     groups = reads.groupby(feature, sort=True)
     out = groups.agg(reads=('_called', 'size'),
+                     reads_scored=('_scored', 'sum'),
                      reads_labeled=('_called', 'sum'),
                      mean_score=('mod_score', 'mean'))
     extra = [c for c in others if (groups[c].nunique() <= 1).all()]
     for column in extra:
         out[column] = groups[column].first()
-    out = out[extra + ['reads', 'reads_labeled', 'mean_score']] \
-        .reset_index()
+    out = out[extra + ['reads', 'reads_scored', 'reads_labeled',
+                       'mean_score']].reset_index()
     if calibrated:
         from rnakinet import calibration
 
-        codes = pd.Categorical(reads[feature],
+        scored = reads[reads['_scored']]
+        if scored['llr'].isna().any():
+            raise ValueError('scored reads without llr: calibrate the read '
+                             'table with rnakinet-calibrate-reads')
+        codes = pd.Categorical(scored[feature],
                                categories=out[feature]).codes
         pi, var, n_eff, k_eff = calibration.fractions_from_llr(
-            reads['llr'].to_numpy(), codes, len(out))
+            scored['llr'].to_numpy(), codes, len(out))
         out['reads_effective'] = n_eff
         out['reads_labeled_effective'] = k_eff
-        out['var_fraction_labeled'] = var
+        out['var_fraction_labeled'] = np.where(
+            out['reads_scored'].to_numpy() > 0, var, np.nan)
     return out
 
 
 def add_rates(counts, tl):
-    """Adds fraction_called (reads called labeled / reads),
+    """Adds fraction_called (reads called labeled / scored reads),
     fraction_labeled (the calibrated estimate if the table has effective
     counts, else fraction_called), decay_rate (per hour) and half_life
     (hours) to a count table, for a sample labeled for tl hours."""
     out = counts.copy()
     out['fraction_called'] = fraction_labeled(out['reads_labeled'],
-                                              out['reads'])
+                                              out['reads_scored'])
     if 'reads_effective' in out.columns:
         p = fraction_labeled(out['reads_labeled_effective'],
                              out['reads_effective'])
@@ -356,12 +368,14 @@ def read_sample_sheet(path):
 
 def load_samples(sheet, tl=None, min_reads=1):
     """Long table of the sheet's samples: sample, condition, the feature
-    column (first column of the tables; the same for all), reads,
-    reads_labeled, reads_effective and reads_labeled_effective (the
-    calibrated tables' effective counts, else reads and reads_labeled),
-    tl and norm (1 if not in the sheet). tl comes from the sheet's tl
-    column, else from the argument. Rows with fewer than min_reads reads
-    are dropped. Calibrated and uncalibrated tables cannot be mixed."""
+    column (first column of the tables; the same for all), reads (all
+    reads: expression), reads_scored, reads_labeled, reads_effective and
+    reads_labeled_effective (the calibrated tables' effective counts,
+    else reads_scored and reads_labeled), tl and norm (1 if not in the
+    sheet). tl comes from the sheet's tl column, else from the argument.
+    Rows with fewer than min_reads scored reads are dropped. Calibrated
+    and uncalibrated tables cannot be mixed; tables without reads_scored
+    (rnakinet < 3.0) are refused."""
     if 'tl' not in sheet.columns and tl is None:
         raise ValueError('labeling time needed: a tl column in the sample '
                          'sheet or the tl argument')
@@ -374,12 +388,17 @@ def load_samples(sheet, tl=None, min_reads=1):
         elif column != level:
             raise ValueError(f'{row.path}: a {column} table; the first '
                              f'table is a {level} table')
+        if 'reads_scored' not in t.columns:
+            raise ValueError(f'{row.path}: no reads_scored column (made '
+                             'by rnakinet < 3.0): rerun '
+                             'rnakinet-sample-kinetics')
         calibrated.add('reads_effective' in t.columns)
         if 'reads_effective' not in t.columns:
-            t['reads_effective'] = t['reads']
+            t['reads_effective'] = t['reads_scored']
             t['reads_labeled_effective'] = t['reads_labeled']
-        t = t.loc[t['reads'] >= min_reads,
-                  [level, 'reads', 'reads_labeled'] + _EFFECTIVE]
+        t = t.loc[t['reads_scored'] >= min_reads,
+                  [level, 'reads', 'reads_scored', 'reads_labeled']
+                  + _EFFECTIVE]
         tables.append(t.assign(sample=row.sample))
     if len(calibrated) > 1:
         raise ValueError('some tables are calibrated (reads_effective) '
@@ -395,7 +414,8 @@ def load_samples(sheet, tl=None, min_reads=1):
         raise ValueError('every sample needs a positive labeling time')
     meta['norm'] = sheet['norm'] if 'norm' in sheet.columns else 1.0
     long = long.merge(meta, on='sample')
-    return long[['sample', 'condition', level, 'reads', 'reads_labeled']
+    return long[['sample', 'condition', level, 'reads', 'reads_scored',
+                 'reads_labeled']
                 + _EFFECTIVE + ['tl', 'norm']]
 
 
@@ -616,8 +636,8 @@ def decay_test(long, baseline, treatment):
     samples of the two conditions (ids with reads in all of them), with
     the binomial variance scaled by the Pearson dispersion moderated
     across ids (squeeze_var), and a t-test on samples - 2 + d0 degrees of
-    freedom. Each sample's labeled fraction is kept 0.5 / reads from 0 and
-    1 (as the effective reads are, calibration.feature_fractions), so ids
+    freedom. Each sample's labeled fraction is kept 0.5 / scored reads
+    from 0 and 1 (as the effective reads are, feature_fractions), so ids
     without labeled or unlabeled reads in a condition are tested. With
     one sample per condition the dispersion is 1 (binomial). Columns log2fc_decay_rate,
     var_log2fc_decay_rate, p_decay_rate, decay_rate_baseline and
@@ -628,13 +648,13 @@ def decay_test(long, baseline, treatment):
     level = id_column(long)
     r = long[long['condition'].isin([baseline, treatment])]
     wide = r.pivot(index=level, columns='sample',
-                   values=_EFFECTIVE + ['reads']).dropna()
+                   values=_EFFECTIVE + ['reads_scored']).dropna()
     samples = wide['reads_effective'].columns
     meta = (r[['sample', 'condition', 'tl']].drop_duplicates('sample')
             .set_index('sample').loc[samples])
     treated = (meta['condition'] == treatment).to_numpy()
     n = wide['reads_effective'][samples].to_numpy()
-    edge = 0.5 / np.maximum(wide['reads'][samples].to_numpy(), 1)
+    edge = 0.5 / np.maximum(wide['reads_scored'][samples].to_numpy(), 1)
     k = np.clip(wide['reads_labeled_effective'][samples].to_numpy(),
                 edge * n, (1 - edge) * n)
     b0, b1, var_b1, dispersion, ok = fit_decay_glm(
@@ -747,8 +767,9 @@ def differential_kinetics(sheet, baseline, treatment, tl=None,
                           min_reads=1, n_cpus=None):
     """Sample sheet (read_sample_sheet) to a rates table (mean and SD of
     the rates per id, baseline and treatment) and a comparison table
-    (compare, with a comparison column). DESeq2 uses all samples in the sheet; ids need
-    min_reads reads in every sample."""
+    (compare, with a comparison column). DESeq2 uses all samples in the
+    sheet and all reads; ids need min_reads scored reads in every
+    sample."""
     for condition in (baseline, treatment):
         if condition not in set(sheet['condition']):
             raise ValueError(f'no sample of condition {condition!r}')

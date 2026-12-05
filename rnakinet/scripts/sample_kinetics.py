@@ -21,7 +21,7 @@ def main(argv=None):
                         help='labeling time: hours the cells were exposed '
                              'to the analog (5EU or 4SU)')
     parser.add_argument('--use-uncalibrated', action='store_true',
-                        help='count reads with a score above '
+                        help='count scored reads with a score above '
                              f'{kinetics.THRESHOLD} as labeled instead of '
                              'estimating fractions from the llr (for '
                              'read tables without llr, e.g. from models '
@@ -51,8 +51,9 @@ def main(argv=None):
         args.output, provenance.read_record(args.reads), 'sample_kinetics',
         {'reads': args.reads, 'feature': args.feature, 'tl': args.tl,
          'calibrated': not args.use_uncalibrated,
-         'features': len(counts), 'reads_counted': int(counts['reads']
-                                                       .sum())})
+         'features': len(counts),
+         'reads_counted': int(counts['reads'].sum()),
+         'reads_scored': int(counts['reads_scored'].sum())})
 
 
 if __name__ == '__main__':

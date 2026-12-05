@@ -20,7 +20,16 @@ Changes to the `rnakinet` Python package (its commands, the
   score is evidence, which `rnakinet-calibrate-reads` turns into labeled
   fractions. The record (`<output>.json`) holds the model's name or path,
   a checksum of its weights, its architecture and the options. Tables
-  with the old score column name are still read.
+  of earlier versions are refused by the later steps (rescore).
+- **Breaking:** the prediction table has every read of the POD5 files
+  (with `--read-ids`, every listed read found): reads outside the length
+  limits (`--skip`, `--min-len`, `--max-len`) are written with an empty
+  `mod_score` instead of being dropped, so they count for expression.
+  The counts of scored, too short and too long reads are reported and
+  recorded, with a warning above 20% unscored. A POD5 file reached twice,
+  a read id in more than one file and an unreadable POD5 file are now
+  errors (were silently merged or skipped). Read lengths are checked
+  before the signal is loaded.
 - Padding is now determined by the model architecture, also for
   `--model-path`: v1.0 checkpoints are run on unpadded reads, as the
   packaged v1.0 models, and v2.0 checkpoints on padded reads. Custom v1.0
@@ -42,8 +51,10 @@ Changes to the `rnakinet` Python package (its commands, the
   reads' log-likelihood ratios; `--use-uncalibrated` counts reads with a
   score above 0.5 instead (biased, see `rnakinet-calibrate-reads`).
   Columns: the feature, other read table columns with one value per
-  feature (e.g. `gene_name`), `reads`, `reads_labeled`, `mean_score`,
-  `fraction_called` (new: reads_labeled / reads), `fraction_labeled` (was
+  feature (e.g. `gene_name`), `reads` (all reads, scored or not),
+  `reads_scored` (new), and from the scored reads `reads_labeled`,
+  `mean_score`, `fraction_called` (new: reads_labeled / reads_scored),
+  `fraction_labeled` (was
   `percentage_modified`), `var_fraction_labeled`, `reads_effective` and
   `reads_labeled_effective` (new, calibrated only: the estimate's
   variance and binomial counts with that variance, used by the decay
@@ -52,23 +63,24 @@ Changes to the `rnakinet` Python package (its commands, the
   kept, with empty rates (were dropped).
 
 ### Added
-- `rnakinet-annotate-reads`: the read table, every scored read with its
-  features (e.g. transcript, gene) from a read assignment table
-  (`--assignments`: `read_id` and feature columns, from any tool) or from
-  a transcriptome alignment (`--transcriptome-bam`: each read's primary
-  alignment, where secondary alignments were counted before; with
-  `--gtf` or `--transcript-gene-table`, the genes, transcript ids matched
-  with and without version suffix), and `assigned` (True if the read has
-  a feature). Reports assigned reads that were not scored (warns above
-  5%: read counts then understate expression).
+- `rnakinet-annotate-reads`: the read table, every read of
+  `rnakinet-score-reads` (scored or not) with its features (e.g.
+  transcript, gene) from a read assignment table (`--assignments`:
+  `read_id` and feature columns, from any tool) or from a transcriptome
+  alignment (`--transcriptome-bam`: each read's primary alignment, where
+  secondary alignments were counted before; with `--gtf` or
+  `--transcript-gene-table`, the genes, transcript ids matched with and
+  without version suffix), and `assigned` (True if the read has a
+  feature). Reports the share of reads assigned and warns below 50%
+  (assignments of other reads, e.g. another run or basecalling).
 - `rnakinet-calibrate-reads`: calibrated read scores. The run's score
   distribution is fitted against the model's score reference (densities
   of unlabeled and labeled read scores by read length, stored in the
   checkpoint): a shift and scale of the scores and a labeled share per
-  length bin, on the assigned reads (`--fit-column`). Each read gets
-  `llr`, its log-likelihood ratio of labeled vs unlabeled, which corrects
-  for the run's false-positive rate and for read length without an
-  unlabeled control run. The share of reads called labeled compresses
+  length bin, on the assigned scored reads (`--fit-column`). Each scored
+  read gets `llr`, its log-likelihood ratio of labeled vs unlabeled,
+  which corrects for the run's false-positive rate and for read length
+  without an unlabeled control run. The share of reads called labeled compresses
   differences between conditions, most for genes with short reads (in
   benchmarks, 0.4-0.8 of a true log fold change, 0.1-0.5 for ribosomal
   protein mRNAs; 0.93-1.02 calibrated). The model is given as in
@@ -82,9 +94,10 @@ Changes to the `rnakinet` Python package (its commands, the
   unchanged.
 - `rnakinet-differential-kinetics`: synthesis and decay rates per condition
   and their log2 fold changes between two conditions, with a DESeq2 test
-  of the read counts (pydeseq2, new dependency), from the
-  `rnakinet-sample-kinetics` tables of the samples in a sample sheet
-  (labeling time per sample or `--tl`). Outputs a rates table (decay
+  of the read counts (all reads, scored or not; pydeseq2, new dependency),
+  from the `rnakinet-sample-kinetics` tables of the samples in a sample
+  sheet (labeling time per sample or `--tl`; `--min-reads` counts scored
+  reads). Outputs a rates table (decay
   rate, half-life and synthesis rate per condition) and a comparison
   table (fold changes, variances and p-values of expression, decay rate
   and synthesis rate; rates and half-lives per condition). Decay:
