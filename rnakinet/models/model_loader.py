@@ -4,13 +4,11 @@ import os
 import sys
 
 from rnakinet.models.model import RNAkinet
-from rnakinet.models.model_legacy import RNAkinet as RNAkinet_legacy
 from rnakinet.models.model_v3 import RNAkinetV3
 
 arch_map = {
     'v3.0': RNAkinetV3,
     'v2.0': RNAkinet,
-    'v1.0': RNAkinet_legacy,
 }
 
 
@@ -34,8 +32,9 @@ def get_arch(arch):
 def input_mode(arch_class):
     """How an architecture takes reads, set by its class (input_mode):
     'padded' (zero-padded to --max-len; v2.0), 'unpadded' (one read at a
-    time; v1.0) or 'variable' (padded to the longest read of each batch,
-    with the reads' lengths passed to the model; v3.0)."""
+    time; architectures outside the package) or 'variable' (padded to the
+    longest read of each batch, with the reads' lengths passed to the
+    model; v3.0)."""
     return getattr(arch_class, 'input_mode', 'padded')
 
 
@@ -53,12 +52,6 @@ RELEASES = 'https://github.com/maragkakislab/rnakinet/releases/download'
 # (models-vX.Y releases), not in git; wheels include it, other installs
 # download it on first use (checkpoint_path).
 default_models = {
-    'r9_5EU_v1.0': {
-        'tip': '5EU, ONT R9 kit, RNAkinet v1 architecture',
-        'modification': '5EU',
-        'path': 'models/rnakinet_r9_5EU_unpad@v1.0.ckpt',
-        'arch': 'v1.0',
-    },
     'r10_5EU_v2.0': {
         'tip': '5EU, ONT R10 kit, RNAkinet v2 architecture',
         'modification': '5EU',

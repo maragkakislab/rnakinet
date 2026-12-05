@@ -276,14 +276,14 @@ def main(argv=None):
                         help='Skip reads longer than this many signal '
                              'samples after --skip; 0: no limit (default: '
                              "the architecture's: 0 for v3.0, 400000 for "
-                             'v1.0 and v2.0)')
+                             'v2.0)')
     parser.add_argument('--min-len', type=int, default=5000, help='Minimum length of the signal sequence to process (default: %(default)s)')
     parser.add_argument('--skip', type=int, default=5000, help='How many signal steps to skip at the beginning of each sequence (trimming) (default: %(default)s)')
     parser.add_argument('--crop', type=int, default=None,
                         help='Score only the first CROP samples of longer '
                              "reads; 0: whole reads (default: the "
-                             "architecture's: 200000 for v3.0, 0 for v1.0 "
-                             'and v2.0)')
+                             "architecture's: 200000 for v3.0, 0 for "
+                             'v2.0)')
     parser.add_argument('--use-cpu', action='store_true', help='Use CPU for computation instead of GPU')
     
     args = parser.parse_args(argv)
@@ -302,7 +302,8 @@ def main(argv=None):
     if args.kit:
         warnings.warn("--kit is deprecated and will be removed in a future release. Use --model-name instead.", FutureWarning, stacklevel=2)
         if args.kit == 'r9':
-            args.model_name = 'r9_5EU_v1.0'
+            parser.error('the R9 model (r9_5EU_v1.0) was removed in '
+                         'rnakinet 3.0; use rnakinet 2.0.1 for R9 data')
         elif args.kit == 'r10':
             args.model_name = 'r10_5EU_v2.0'
             

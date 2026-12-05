@@ -50,9 +50,11 @@ Packaged models (ONT R10 direct RNA):
 
 - `r10_5EU_v3.0`: 5EU.
 - `r10_4SU_v3.0`: 4SU or 4TU.
-- `r10_5EU_v2.0` (and `r9_5EU_v1.0` for R9): earlier 5EU models, without
-  a score reference: use them uncalibrated (step 4,
-  `--use-uncalibrated`).
+- `r10_5EU_v2.0`: the earlier 5EU model, without a score reference: use
+  it uncalibrated (step 4, `--use-uncalibrated`).
+
+The R9 model (`r9_5EU_v1.0`) was removed in 3.0; for R9 data, use
+rnakinet 2.0.1.
 
 A packaged model missing from the installed package (e.g. a v3.0 model
 in a git checkout) is downloaded on first use from its GitHub release

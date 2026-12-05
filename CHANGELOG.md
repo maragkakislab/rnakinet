@@ -30,16 +30,12 @@ Changes to the `rnakinet` Python package (its commands, the
   a read id in more than one file and an unreadable POD5 file are now
   errors (were silently merged or skipped). Read lengths are checked
   before the signal is loaded.
-- Padding is now determined by the model architecture, also for
-  `--model-path`: v1.0 checkpoints are run on unpadded reads, as the
-  packaged v1.0 models, and v2.0 checkpoints on padded reads. Custom v1.0
-  checkpoints were previously run on padded reads (#14).
 - Models that do not pad reads run with `--batch-size 1`, with a warning
   (larger batches failed).
-- `--arch` takes a known architecture (`v1.0`, `v2.0`, `v3.0`) or
+- `--arch` takes a known architecture (`v2.0`, `v3.0`) or
   `<file.py>:<class>` for an architecture outside the package.
 - `--max-len` and `--crop` default to the architecture's values (400000 and
-  0 for v1.0 and v2.0, unchanged).
+  0 for v2.0, unchanged).
 - Requires Python >= 3.10. Uses `lightning.pytorch` (Lightning >= 2.0)
   instead of `pytorch_lightning`. Tested on Python 3.10 to 3.14.
 - **Breaking:** `rnakinet-predict-halflives` is now
@@ -131,8 +127,8 @@ Changes to the `rnakinet` Python package (its commands, the
 - Packaged `v3.0` models, each with its score reference for
   `rnakinet-calibrate-reads`: `r10_5EU_v3.0` (5EU) and `r10_4SU_v3.0`
   (4SU or 4TU), trained on 5 cell lines (human HeLa, HEK293, IMR90,
-  MCF10A; mouse 3T3). The `v1.0` and `v2.0` models have no score
-  reference (`rnakinet-sample-kinetics --use-uncalibrated`).
+  MCF10A; mouse 3T3). The `v2.0` model has no score reference
+  (`rnakinet-sample-kinetics --use-uncalibrated`).
 - Model checkpoints can be release files rather than part of the git
   repository (the `v3.0` models: GitHub release `models-v3.0`). A
   packaged model missing from the installed package is downloaded on
@@ -149,6 +145,8 @@ Changes to the `rnakinet` Python package (its commands, the
   writes an empty table and warns with the filter's bounds.
 
 ### Removed
+- **Breaking:** the R9 model `r9_5EU_v1.0` and the `v1.0` architecture
+  (`--kit r9` is an error). For R9 data, use rnakinet 2.0.1.
 - The Snakemake training workflow, its scripts and environments,
   which moved to a separate repository.
 - The `r10_5EU_v1.0` model. Its checkpoint could not be loaded (path
