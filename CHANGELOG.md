@@ -133,6 +133,11 @@ Changes to the `rnakinet` Python package (its commands, the
   (4SU or 4TU), trained on 5 cell lines (human HeLa, HEK293, IMR90,
   MCF10A; mouse 3T3). The `v1.0` and `v2.0` models have no score
   reference (`rnakinet-sample-kinetics --use-uncalibrated`).
+- Model checkpoints can be release files rather than part of the git
+  repository (the `v3.0` models: GitHub release `models-v3.0`). A
+  packaged model missing from the installed package is downloaded on
+  first use to `~/.cache/rnakinet` (or `$RNAKINET_MODEL_DIR`), with its
+  checksum checked.
 - `--crop`: score only the first CROP samples of longer reads.
 - `--max-len 0`: no upper read length limit (not for padded
   architectures).

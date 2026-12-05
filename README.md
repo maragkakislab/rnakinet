@@ -54,6 +54,12 @@ Packaged models (ONT R10 direct RNA):
   a score reference: use them uncalibrated (step 4,
   `--use-uncalibrated`).
 
+A packaged model missing from the installed package (e.g. a v3.0 model
+in a git checkout) is downloaded on first use from its GitHub release
+(`models-v3.0`) to `~/.cache/rnakinet`, or to `$RNAKINET_MODEL_DIR` if
+set. Without internet access, download the file elsewhere and put it in
+that directory.
+
 A GPU is recommended. The table has every read of the POD5 files (with
 `--read-ids`, every listed read found in them):
 
