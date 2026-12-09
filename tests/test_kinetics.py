@@ -284,41 +284,45 @@ def test_norm_scales_size_factors(tmp_path):
     assert shift('log2fc_decay_rate') == pytest.approx(0, abs=1e-12)
 
 
-def test_decay_glm_recovers_fold_change():
-    """Exact expected counts, mixed labeling times: b1 = ln 2."""
+def test_fit_decay_rate():
+    """Exact expected counts, mixed labeling times: the rate, a perfect
+    fit, and the variance of log k = 1 / its Fisher information."""
     k = np.array([[0.2], [0.05]])                     # per hour, 2 ids
-    tl = np.array([1.0, 2.0, 4.0, 1.0, 2.0, 4.0])
-    treated = np.array([0, 0, 0, 1, 1, 1])
-    rate = k * np.where(treated == 1, 2.0, 1.0)
-    n = np.full((2, 6), 1e6)
-    y = n * -np.expm1(-rate * tl)
-    b0, b1, var, dispersion, ok = kinetics.fit_decay_glm(y, n, tl,
-                                                         treated)
-    assert np.exp(b0) == pytest.approx(k[:, 0], rel=1e-6)
-    assert ok.all()
-    assert b1 == pytest.approx([np.log(2)] * 2, rel=1e-6)
-    assert dispersion == pytest.approx([0, 0], abs=1e-6)
+    tl = np.array([1.0, 2.0, 4.0])
+    n = np.full((2, 3), 1e6)
+    mu = -np.expm1(-k * tl)
+    rate, var, deviance, chi2 = kinetics.fit_decay_rate(n * mu, n, tl)
+    assert rate == pytest.approx(k[:, 0], rel=1e-8)
+    assert deviance == pytest.approx([0, 0], abs=1e-8)
+    assert chi2 == pytest.approx([0, 0], abs=1e-8)
+    info = (n * (k * tl) ** 2 * (1 - mu) / mu).sum(1)
+    assert var == pytest.approx(1 / info, rel=1e-8)
 
 
-def test_decay_glm_masks_divergent_rows():
-    """A group fraction of 4e-16 (a calibrated estimate of 0) has no
-    finite fit: masked, without numpy warnings."""
-    tl = np.full(6, 2.0)
-    treated = np.array([0, 0, 0, 1, 1, 1])
-    n = np.full((2, 6), 50.0)
-    y = np.array([[10, 12, 9, 11, 10, 13],
-                  [10, 12, 9] + [4e-16 * 50] * 3])
+def test_fit_decay_rate_boundary():
+    """All labeled: rate inf; none (or 4e-16 of the reads, an old
+    calibrated 0): rate 0; both fit exactly, without variance or numpy
+    warnings."""
+    n = np.full((4, 3), 50.0)
+    y = np.array([[50, 50, 50], [0, 0, 0], [4e-16 * 50] * 3,
+                  [10, 12, 9]], dtype=float)
     with np.errstate(all='raise'):
-        b0, b1, var, _, ok = kinetics.fit_decay_glm(y, n, tl, treated)
-    assert ok.tolist() == [True, False]
-    assert np.isfinite(b1[0]) and np.isnan(b1[1]) and np.isnan(var[1])
+        rate, var, deviance, chi2 = kinetics.fit_decay_rate(y, n, 2.0)
+    assert rate[0] == np.inf and rate[1] == 0 and rate[2] == 0
+    assert np.isnan(var[:3]).all() and (deviance[:3] == 0).all()
+    assert (chi2[:3] == 0).all()
+    assert np.isfinite([rate[3], var[3], deviance[3], chi2[3]]).all()
 
 
 def test_decay_test_boundary():
-    """A condition whose reads are all labeled or all unlabeled bounds
-    its rate only: the id is not tested, whatever the read depths (they
-    used to set a fold change). Single samples at 0 or 1 in a condition
-    with both are tested."""
+    """A condition whose reads are all labeled or all unlabeled is
+    tested by the drop in deviance, whatever the read depths: all
+    labeled in both is no change (p 1), none against some labeled is.
+    That condition's rate and the fold change are empty. Elsewhere the
+    F statistic is close to the Wald statistic."""
+    from scipy.stats import chi2 as chi2_dist
+    from scipy.stats import f as f_dist
+
     rng = np.random.default_rng(0)
     samples = [('b', 1), ('b', 2), ('b', 3), ('t', 1), ('t', 2), ('t', 3)]
     genes = {f'bg{g}': None for g in range(50)}
@@ -345,19 +349,35 @@ def test_decay_test_boundary():
     long = pd.DataFrame(rows)
     with np.errstate(all='raise'):
         d = kinetics.decay_test(long, 'b', 't')
-    for gene in ('zero', 'zero_old', 'saturated'):
-        assert d.loc[gene, ['log2fc_decay_rate', 'p_decay_rate',
-                            'decay_rate_baseline', 'decay_rate_treatment',
-                            'dispersion_decay_rate']].isna().all()
-    assert d.loc['zero', 'fraction_labeled_treatment'] == 0
-    assert d.loc['zero_old', 'fraction_labeled_treatment'] == 0
+    for gene in ('zero', 'zero_old'):
+        assert d.loc[gene, 'p_decay_rate'] < 1e-6
+        assert np.isnan(d.loc[gene, ['log2fc_decay_rate',
+                                     'var_log2fc_decay_rate',
+                                     'decay_rate_treatment']]).all()
+        assert d.loc[gene, 'decay_rate_baseline'] == pytest.approx(
+            -np.log1p(-0.25) / 2)
+        assert d.loc[gene, 'fraction_labeled_treatment'] == 0
+        assert d.loc[gene, 'df_decay_rate'] == pytest.approx(
+            d.loc['bg0', 'df_decay_rate'] - 2)
+    assert d.loc['saturated', 'p_decay_rate'] == 1
     assert (d.loc['saturated', ['fraction_labeled_baseline',
                                 'fraction_labeled_treatment']] == 1).all()
+    assert np.isnan(d.loc['saturated', 'log2fc_decay_rate'])
     tested = d.drop(['zero', 'zero_old', 'saturated'])
     assert np.isfinite(tested[['log2fc_decay_rate', 'p_decay_rate',
                                'dispersion_decay_rate']]).all().all()
     assert d.loc['one_sample_zero', 'fraction_labeled_treatment'] == \
         pytest.approx(10 / 40 * 2 / 3)
+    bg = d.loc[d.index.str.startswith('bg')]
+    wald = bg['log2fc_decay_rate'] ** 2 / bg['var_log2fc_decay_rate']
+    df = bg['df_decay_rate'].to_numpy()
+    f = np.where(np.isfinite(df),
+                 f_dist.isf(bg['p_decay_rate'], 1,
+                            np.where(np.isfinite(df), df, 1)),
+                 chi2_dist.isf(bg['p_decay_rate'], 1))
+    # the same to first order; at 50-200 reads they differ by up to ~10%
+    big = (wald > 1).to_numpy()
+    assert f[big] == pytest.approx(wald.to_numpy()[big], rel=0.15)
 
 
 def test_squeeze_var():

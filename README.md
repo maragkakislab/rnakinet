@@ -239,24 +239,27 @@ every sample (default 1). Expression is tested on all their reads.
 - `log2fc_*`, `var_log2fc_*`, `p_*`, `padj_*`: log2 fold change, its
   variance, p-value and Benjamini-Hochberg adjusted p-value, for:
   - `expression`: DESeq2 test of the read counts (all reads).
-  - `decay_rate`: binomial model of the labeled reads (complementary
-    log-log link; the effective counts of calibrated tables) with
-    replicate variation (dispersion moderated across genes). Half-lives
-    change by the inverse. Not tested (empty) where a condition's reads
-    are all labeled or all unlabeled: its rate is only bounded by the
-    labeling time.
+  - `decay_rate`: quasi-likelihood F-test of a binomial model of the
+    labeled reads (the effective counts of calibrated tables): one rate
+    against one per condition, with replicate variation (dispersion
+    moderated across genes). Half-lives change by the inverse. A
+    condition whose reads are all labeled or all unlabeled is tested
+    too (e.g. half against all labeled), but its rate is only bounded
+    by the labeling time, so the fold change is empty: see
+    `fraction_labeled_*` for the direction.
   - `synthesis_rate`: expression plus decay rate fold change.
 - `expression_mean`, `expression_baseline`, `expression_treatment`: mean
   normalized read counts, overall and per condition.
 - `decay_rate_*`, `half_life_*`: decay rate and half-life per condition,
   from the model (the condition's reads pooled, so deeper samples weigh
-  more); empty if not tested. The rates' ratio is the fold change. Each
-  sample's own rate is in its `rnakinet-sample-kinetics` table.
+  more); empty if its fraction is 0 or 1. The rates' ratio is the fold
+  change. Each sample's own rate is in its `rnakinet-sample-kinetics`
+  table.
 - `fraction_labeled_*`: labeled fraction per condition, pooled over its
-  samples (effective counts); 0 or 1: not tested.
+  samples (effective counts).
 - `synthesis_rate_*`: per condition, expression times decay rate.
 - `dispersion_decay_rate`, `df_decay_rate`: moderated dispersion and
-  degrees of freedom of the decay test.
+  denominator degrees of freedom of the decay test.
 
 ## From Python
 

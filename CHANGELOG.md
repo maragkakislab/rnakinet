@@ -96,18 +96,19 @@ Changes to the `rnakinet` Python package (its commands, the
   reads). Outputs a comparison table: fold changes, variances and
   p-values of expression, decay rate and synthesis rate, and the
   model's decay rates, half-lives and synthesis rates per condition.
-  Decay:
-  binomial GLM of the labeled reads with a complementary log-log link
-  (log fold change of the decay rate), quasi-binomial dispersion from the
-  replicates moderated across genes, t-test. A gene whose reads are all
-  labeled or all unlabeled in a condition is not tested (its rate there
-  is only bounded by the labeling time); `fraction_labeled_baseline` and
-  `fraction_labeled_treatment` show the pooled fractions. Synthesis:
-  DESeq2 plus decay log2 fold change.
+  Decay: binomial model of the labeled reads with a complementary
+  log-log link, quasi-likelihood F-test of one rate against one per
+  condition, dispersion from the replicates moderated across genes (as
+  edgeR's glmQLFTest). The test holds when a condition's reads are all
+  labeled or all unlabeled, without pseudocounts: there the rate is only
+  bounded by the labeling time, so it and the fold change are empty, and
+  `fraction_labeled_baseline` and `fraction_labeled_treatment` (pooled
+  fractions) give the direction. Synthesis: DESeq2 plus decay log2 fold
+  change.
   Replaces the lab's R script, whose binomial-only Wald tests ignored
   replicate variation and read count noise (in simulations, 16-54% false
   positives at p < 0.05 with replicate noise, 35% for synthesis without
-  it; the GLM stays near 5%).
+  it; this test stays near 5%).
   A per-sample `norm` (e.g. total RNA per cell) divides the DESeq2 size
   factors, so global differences carry into both the expression test and
   the synthesis rates (the R script applied it to synthesis only).
