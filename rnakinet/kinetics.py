@@ -60,6 +60,9 @@ _RESERVED = {'read_id', 'mod_score', 'mod_prediction', 'signal_len',
              'fraction_labeled', 'decay_rate', 'half_life', 'sample',
              'condition'}
 _EFFECTIVE = ['reads_effective', 'reads_labeled_effective']
+# a pooled labeled fraction this close to 0 or 1 is at the boundary
+# (calibrated tables made before 3.0.0 could have 2^-50 for 0)
+BOUNDARY = 1e-9
 
 
 # ---------------------------------------------------------------------------
@@ -638,29 +641,49 @@ def decay_test(long, baseline, treatment):
     samples of the two conditions (ids with reads in all of them), with
     the binomial variance scaled by the Pearson dispersion moderated
     across ids (squeeze_var), and a t-test on samples - 2 + d0 degrees of
-    freedom. Each sample's labeled fraction is kept 0.5 / scored reads
-    from 0 and 1 (as the effective reads are, feature_fractions), so ids
-    without labeled or unlabeled reads in a condition are tested. With
-    one sample per condition the dispersion is 1 (binomial). Columns log2fc_decay_rate,
-    var_log2fc_decay_rate, p_decay_rate, decay_rate_baseline and
-    decay_rate_treatment (the model's rates, read-weighted),
-    dispersion_decay_rate, df_decay_rate."""
+    freedom. With one sample per condition the dispersion is 1
+    (binomial).
+
+    A condition whose reads are all labeled or all unlabeled (pooled
+    fraction 1 or 0, within BOUNDARY) only bounds its decay rate by the
+    labeling time: the id is not tested (fold change, p-value and rates
+    empty) and is left out of the dispersion prior. Single samples at 0
+    or 1 in a condition that has both are tested.
+
+    Columns log2fc_decay_rate, var_log2fc_decay_rate, p_decay_rate,
+    decay_rate_baseline and decay_rate_treatment (the model's rates,
+    read-weighted), fraction_labeled_baseline and
+    fraction_labeled_treatment (pooled effective counts; 0 or 1 at the
+    boundary), dispersion_decay_rate, df_decay_rate."""
     from scipy.stats import t as student_t
 
     level = id_column(long)
     r = long[long['condition'].isin([baseline, treatment])]
     wide = r.pivot(index=level, columns='sample',
-                   values=_EFFECTIVE + ['reads_scored']).dropna()
+                   values=_EFFECTIVE).dropna()
     samples = wide['reads_effective'].columns
     meta = (r[['sample', 'condition', 'tl']].drop_duplicates('sample')
             .set_index('sample').loc[samples])
     treated = (meta['condition'] == treatment).to_numpy()
     n = wide['reads_effective'][samples].to_numpy()
-    edge = 0.5 / np.maximum(wide['reads_scored'][samples].to_numpy(), 1)
-    k = np.clip(wide['reads_labeled_effective'][samples].to_numpy(),
-                edge * n, (1 - edge) * n)
-    b0, b1, var_b1, dispersion, ok = fit_decay_glm(
-        k, n, meta['tl'].to_numpy(), treated)
+    k = np.minimum(wide['reads_labeled_effective'][samples].to_numpy(), n)
+    fractions = {}
+    for name, g in (('baseline', ~treated), ('treatment', treated)):
+        with np.errstate(divide='ignore', invalid='ignore'):
+            f = k[:, g].sum(1) / n[:, g].sum(1)
+        fractions[name] = np.where(f <= BOUNDARY, 0.0,
+                                   np.where(f >= 1 - BOUNDARY, 1.0, f))
+    tested = np.ones(len(k), dtype=bool)
+    for f in fractions.values():
+        tested &= (f > 0) & (f < 1)
+    b0, b1, var_b1, dispersion = (np.full(len(k), np.nan) for _ in
+                                  range(4))
+    ok = np.zeros(len(k), dtype=bool)
+    if tested.any():
+        fit = fit_decay_glm(k[tested], n[tested], meta['tl'].to_numpy(),
+                            treated)
+        for a, v in zip((b0, b1, var_b1, dispersion, ok), fit):
+            a[tested] = v
     df = len(samples) - 2
     if df > 0:
         dispersion, d0, _ = squeeze_var(np.where(ok, dispersion, np.nan),
@@ -670,7 +693,7 @@ def decay_test(long, baseline, treatment):
         import warnings
         warnings.warn('one sample per condition: decay test assumes '
                       'binomial variation only (no replicates)')
-        dispersion, df_total = np.ones(len(b1)), np.inf
+        dispersion, df_total = np.where(ok, 1.0, np.nan), np.inf
     var = var_b1 * dispersion / np.log(2) ** 2
     log2fc = b1 / np.log(2)
     p = 2 * student_t.sf(np.abs(log2fc / np.sqrt(var)), df_total)
@@ -679,6 +702,9 @@ def decay_test(long, baseline, treatment):
                         'p_decay_rate': p,
                         'decay_rate_baseline': np.exp(b0),
                         'decay_rate_treatment': np.exp(b0 + b1),
+                        'fraction_labeled_baseline': fractions['baseline'],
+                        'fraction_labeled_treatment':
+                            fractions['treatment'],
                         'dispersion_decay_rate': dispersion,
                         'df_decay_rate': df_total}, index=wide.index)
     return out
@@ -723,7 +749,9 @@ def compare(rates, baseline, treatment, expression=None):
     Decay (decay_test on the read counts in `rates`, from sample_rates):
     log2fc_decay_rate, var_log2fc_decay_rate, p_decay_rate,
     padj_decay_rate, the model's decay rates and half-lives per
-    condition, dispersion_decay_rate, df_decay_rate.
+    condition, the pooled labeled fractions per condition,
+    dispersion_decay_rate, df_decay_rate; empty where a condition's
+    reads are all labeled or all unlabeled (not tested).
 
     With the DESeq2 results of expression_test (and synthesis rates in
     `rates`), also expression (log2fc_expression, var_log2fc_expression,

@@ -290,10 +290,10 @@ def feature_fractions(f0, f1, codes, n=None, iterations=50):
     in the fraction, so the root of its derivative on [0, 1] is found by
     bisection; a maximum at the boundary (the likelihood still rising at
     0 or 1, e.g. every read more likely labeled) is exactly 0 or 1, so
-    its decay rate is 0 or empty rather than set by the bisection's last
+    its decay rate is empty rather than set by the bisection's last
     step. Effective reads are the information times p (1 - p), with p
-    kept 0.5 / reads away from 0 and 1 so that features with a fraction
-    of 0 or 1 keep their weight."""
+    kept 0.5 / reads away from 0 and 1 so that a sample at 0 or 1 keeps
+    its weight in its condition's pooled counts (decay test)."""
     codes = np.asarray(codes)
     n = int(codes.max()) + 1 if n is None else n
     f0, f1 = np.asarray(f0, dtype=float), np.asarray(f1, dtype=float)

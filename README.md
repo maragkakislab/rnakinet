@@ -250,12 +250,16 @@ every sample (default 1). Expression is tested on all their reads.
   - `decay_rate`: binomial model of the labeled reads (complementary
     log-log link; the effective counts of calibrated tables) with
     replicate variation (dispersion moderated across genes). Half-lives
-    change by the inverse.
+    change by the inverse. Not tested (empty) where a condition's reads
+    are all labeled or all unlabeled: its rate is only bounded by the
+    labeling time.
   - `synthesis_rate`: expression plus decay rate fold change.
 - `expression_mean`, `expression_baseline`, `expression_treatment`: mean
   normalized read counts, overall and per condition.
 - `decay_rate_*`, `half_life_*`: decay rate and half-life per condition,
-  from the model.
+  from the model; empty if not tested.
+- `fraction_labeled_*`: labeled fraction per condition, pooled over its
+  samples (effective counts); 0 or 1: not tested.
 - `synthesis_rate_*`: per condition, expression times decay rate.
 - `dispersion_decay_rate`, `df_decay_rate`: moderated dispersion and
   degrees of freedom of the decay test.

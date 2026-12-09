@@ -99,10 +99,11 @@ Changes to the `rnakinet` Python package (its commands, the
   and synthesis rate; rates and half-lives per condition). Decay:
   binomial GLM of the labeled reads with a complementary log-log link
   (log fold change of the decay rate), quasi-binomial dispersion from the
-  replicates moderated across genes, t-test; each sample's labeled
-  fraction is kept 0.5 / reads from 0 and 1, so genes without labeled
-  reads in a condition are tested. Synthesis: DESeq2 plus decay log2 fold
-  change.
+  replicates moderated across genes, t-test. A gene whose reads are all
+  labeled or all unlabeled in a condition is not tested (its rate there
+  is only bounded by the labeling time); `fraction_labeled_baseline` and
+  `fraction_labeled_treatment` show the pooled fractions. Synthesis:
+  DESeq2 plus decay log2 fold change.
   Replaces the lab's R script, whose binomial-only Wald tests ignored
   replicate variation and read count noise (in simulations, 16-54% false
   positives at p < 0.05 with replicate noise, 35% for synthesis without
@@ -148,8 +149,7 @@ Changes to the `rnakinet` Python package (its commands, the
   half-life of about 10^15 hours that dominated means and linear
   correlations. The decay rate is now empty at a fraction of 0 too (was
   0), so both ends have empty rates and half-lives, as documented: the
-  labeling time only bounds them. The decay test is unchanged (it keeps
-  fractions 0.5 / reads from 0 and 1).
+  labeling time only bounds them.
 
 ### Removed
 - **Breaking:** the R9 model `r9_5EU_v1.0` and the `v1.0` architecture

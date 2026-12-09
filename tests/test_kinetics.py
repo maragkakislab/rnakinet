@@ -319,31 +319,50 @@ def test_decay_glm_masks_divergent_rows():
     assert np.isfinite(b1[0]) and np.isnan(b1[1]) and np.isnan(var[1])
 
 
-def test_decay_test_fraction_zero():
-    """Ids without labeled reads in a condition (calibrated fraction 0)
-    are tested, with fractions kept 0.5 / reads from 0."""
+def test_decay_test_boundary():
+    """A condition whose reads are all labeled or all unlabeled bounds
+    its rate only: the id is not tested, whatever the read depths (they
+    used to set a fold change). Single samples at 0 or 1 in a condition
+    with both are tested."""
+    rng = np.random.default_rng(0)
+    samples = [('b', 1), ('b', 2), ('b', 3), ('t', 1), ('t', 2), ('t', 3)]
+    genes = {f'bg{g}': None for g in range(50)}
+    genes.update({'zero': (10, 0), 'zero_old': (10, 4e-16),
+                  'saturated': (1, 1), 'one_sample_zero': (10, 10)})
     rows = []
-    for i, (cond, rep) in enumerate([('b', 1), ('b', 2), ('b', 3),
-                                     ('t', 1), ('t', 2), ('t', 3)]):
-        for gene, k in [('g1', 10 + i % 3), ('g2', 9 + i % 2)]:
-            if cond == 't' and gene == 'g1':
-                k = 4e-16 * 40
+    for i, (cond, rep) in enumerate(samples):
+        for gene, spec in genes.items():
+            n = 200.0 if cond == 'b' else 50.0
+            if spec is None:
+                k = float(rng.binomial(int(n), 0.3))
+            elif gene == 'saturated':
+                k = n
+            elif gene == 'one_sample_zero' and (cond, rep) == ('t', 1):
+                k = 0.0
+            else:
+                k = n * (spec[0] / 40 if cond == 'b' else spec[1] / 40)
             rows.append({'sample': f'{cond}{rep}', 'condition': cond,
-                         'gene': gene, 'reads': 50, 'reads_scored': 50,
-                         'reads_labeled': 10,
-                         'reads_effective': 40.0,
+                         'gene': gene, 'reads': int(n),
+                         'reads_scored': int(n), 'reads_labeled': int(k),
+                         'reads_effective': n,
                          'reads_labeled_effective': k,
                          'tl': 2.0, 'norm': 1.0})
     long = pd.DataFrame(rows)
     with np.errstate(all='raise'):
         d = kinetics.decay_test(long, 'b', 't')
-    assert np.isfinite(d['p_decay_rate']).all()
-    assert d.loc['g1', 'log2fc_decay_rate'] < -2
-    assert d.loc['g1', 'p_decay_rate'] < 1e-3
-    # 0.5 / 50 of the effective reads labeled
-    rate = -np.log1p(-0.01) / 2
-    assert d.loc['g1', 'decay_rate_treatment'] == pytest.approx(rate,
-                                                                rel=1e-6)
+    for gene in ('zero', 'zero_old', 'saturated'):
+        assert d.loc[gene, ['log2fc_decay_rate', 'p_decay_rate',
+                            'decay_rate_baseline', 'decay_rate_treatment',
+                            'dispersion_decay_rate']].isna().all()
+    assert d.loc['zero', 'fraction_labeled_treatment'] == 0
+    assert d.loc['zero_old', 'fraction_labeled_treatment'] == 0
+    assert (d.loc['saturated', ['fraction_labeled_baseline',
+                                'fraction_labeled_treatment']] == 1).all()
+    tested = d.drop(['zero', 'zero_old', 'saturated'])
+    assert np.isfinite(tested[['log2fc_decay_rate', 'p_decay_rate',
+                               'dispersion_decay_rate']]).all().all()
+    assert d.loc['one_sample_zero', 'fraction_labeled_treatment'] == \
+        pytest.approx(10 / 40 * 2 / 3)
 
 
 def test_squeeze_var():
