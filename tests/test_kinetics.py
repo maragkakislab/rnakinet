@@ -48,8 +48,10 @@ def sample(tmp_path):
 
 def test_rate_functions():
     p = np.array([0, 0.5, 1])
-    assert np.allclose(kinetics.decay_rate(p, 2)[:2], [0, np.log(2) / 2])
-    assert np.isnan(kinetics.decay_rate(p, 2)[2])
+    k = kinetics.decay_rate(p, 2)
+    assert np.isnan(k[0]) and k[1] == pytest.approx(np.log(2) / 2)
+    assert np.isnan(k[2])
+    assert np.isnan(kinetics.decay_rate_variance(p, 10, 2)[[0, 2]]).all()
     hl = kinetics.half_life(p, 2)
     assert np.isnan(hl[0]) and hl[1] == pytest.approx(2) and np.isnan(hl[2])
     assert kinetics.decay_rate_variance(0.5, 10, 2) == pytest.approx(

@@ -37,8 +37,9 @@ Three layers, each usable on its own:
        condition_rates, fit_decay_glm, squeeze_var, decay_test, compare,
        differential_kinetics
 
-Rates are undefined (NaN) where all reads of a sample are labeled
-(p = 1); half-lives also where none are (p = 0).
+Rates and half-lives are undefined (NaN) where all reads of a sample
+are labeled (p = 1) or none are (p = 0): the labeling time only bounds
+them there.
 """
 import re
 
@@ -300,20 +301,21 @@ def fraction_labeled(reads_labeled, reads):
 
 
 def decay_rate(p, tl):
-    """-ln(1 - p) / tl (per hour); NaN where p = 1."""
+    """-ln(1 - p) / tl (per hour); NaN where p is 0 or 1 (only bounded
+    by tl)."""
     p = np.asarray(p, dtype=float)
     with np.errstate(divide='ignore', invalid='ignore'):
         k = -np.log1p(-p) / tl
-    return np.where(p < 1, k, np.nan)
+    return np.where((p > 0) & (p < 1), k, np.nan)
 
 
 def decay_rate_variance(p, reads, tl):
     """Binomial variance of the decay rate: p / (n tl^2 (1 - p)), with n
-    the reads the fraction was measured on."""
+    the reads the fraction was measured on; NaN where p is 0 or 1."""
     p = np.asarray(p, dtype=float)
     with np.errstate(divide='ignore', invalid='ignore'):
         v = p / (np.asarray(reads, dtype=float) * tl ** 2 * (1 - p))
-    return np.where(p < 1, v, np.nan)
+    return np.where((p > 0) & (p < 1), v, np.nan)
 
 
 def half_life(p, tl):

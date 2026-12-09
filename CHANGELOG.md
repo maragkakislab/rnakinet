@@ -142,6 +142,14 @@ Changes to the `rnakinet` Python package (its commands, the
 ### Fixed
 - Inference no longer crashes when no reads pass the length filter; it
   writes an empty table and warns with the filter's bounds.
+- A calibrated fraction at the boundary (every read of a feature more
+  likely labeled, or unlabeled) is now exactly 1 or 0. It was
+  1 - 2^-50 or 2^-50, giving a decay rate of about 35 / tl per hour or a
+  half-life of about 10^15 hours that dominated means and linear
+  correlations. The decay rate is now empty at a fraction of 0 too (was
+  0), so both ends have empty rates and half-lives, as documented: the
+  labeling time only bounds them. The decay test is unchanged (it keeps
+  fractions 0.5 / reads from 0 and 1).
 
 ### Removed
 - **Breaking:** the R9 model `r9_5EU_v1.0` and the `v1.0` architecture

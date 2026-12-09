@@ -94,6 +94,23 @@ def test_feature_fractions_known_densities():
         assert np.allclose(a, b)
 
 
+def test_feature_fractions_boundary():
+    """Features whose reads all favor one state are estimated at
+    exactly 0 or 1 (not 2^-50 or 1 - 2^-50): no decay rate or
+    half-life; their effective counts keep weight."""
+    llr = np.array([2.0, 1.5, 3.0,      # all more likely labeled
+                    -2.0, -1.0, -3.0,   # all more likely unlabeled
+                    2.0, -2.0, 0.5])    # mixed
+    codes = np.repeat(np.arange(3), 3)
+    pi, var, n_eff, k_eff = calibration.fractions_from_llr(llr, codes)
+    assert pi[0] == 1 and pi[1] == 0 and 0 < pi[2] < 1
+    assert (n_eff > 0).all()
+    p = kinetics.fraction_labeled(k_eff, n_eff)
+    assert p[0] == 1 and p[1] == 0
+    assert np.isnan(kinetics.decay_rate(p, 3)[:2]).all()
+    assert np.isnan(kinetics.half_life(p, 3)[:2]).all()
+
+
 def test_fit_run_recovers_fractions(reference):
     """A run on its own scale, features of known labeled fraction: the
     estimates are unbiased, raw called fractions are not."""

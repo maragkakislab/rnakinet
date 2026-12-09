@@ -196,7 +196,7 @@ Output columns (one row per feature):
   `reads_effective` and `reads_labeled_effective` (binomial counts with
   that variance; the decay test of step 5 uses them).
 - `decay_rate`: per hour, -ln(1 - fraction_labeled)/tl at steady state;
-  empty if the fraction is 1.
+  empty if the fraction is 0 or 1 (the labeling time only bounds it).
 - `half_life`: hours, ln(2)/decay_rate; empty if the fraction is 0 or 1.
 
 ## 5. Compare conditions

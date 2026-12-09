@@ -288,9 +288,12 @@ def feature_fractions(f0, f1, codes, n=None, iterations=50):
     and effective binomial counts (reads_effective, reads_labeled_
     effective = fraction x reads_effective). The likelihood is concave
     in the fraction, so the root of its derivative on [0, 1] is found by
-    bisection. Effective reads are the information times p (1 - p), with
-    p kept 0.5 / reads away from 0 and 1 so that features with a
-    fraction of 0 or 1 keep their weight."""
+    bisection; a maximum at the boundary (the likelihood still rising at
+    0 or 1, e.g. every read more likely labeled) is exactly 0 or 1, so
+    its decay rate is 0 or empty rather than set by the bisection's last
+    step. Effective reads are the information times p (1 - p), with p
+    kept 0.5 / reads away from 0 and 1 so that features with a fraction
+    of 0 or 1 keep their weight."""
     codes = np.asarray(codes)
     n = int(codes.max()) + 1 if n is None else n
     f0, f1 = np.asarray(f0, dtype=float), np.asarray(f1, dtype=float)
@@ -301,7 +304,9 @@ def feature_fractions(f0, f1, codes, n=None, iterations=50):
         up = np.bincount(codes, (f1 - f0) / m, n) > 0
         lo = np.where(up, pi, lo)
         hi = np.where(up, hi, pi)
-    pi = (lo + hi) / 2
+    # an end that never moved is the maximum: 1 - 2^-50 would give a
+    # decay rate of ~35 / tl and 2^-50 a half-life of ~10^15 tl
+    pi = np.where(hi == 1, 1.0, np.where(lo == 0, 0.0, (lo + hi) / 2))
     reads = np.bincount(codes, minlength=n).astype(float)
     with np.errstate(divide='ignore'):
         var = 1 / _information(pi, f0, f1, codes, n)
