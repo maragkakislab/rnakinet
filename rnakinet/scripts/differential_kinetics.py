@@ -29,21 +29,18 @@ def main(argv=None):
                              '1); expression is tested on all their reads')
     parser.add_argument('--n-cpus', type=int,
                         help='CPUs for DESeq2 (default: all)')
-    parser.add_argument('--output-rates', required=True,
-                        help='rates per transcript/gene and condition '
-                             '(tsv)')
     parser.add_argument('--output-comparison', required=True,
-                        help='treatment vs baseline per transcript/gene '
-                             '(tsv)')
+                        help='treatment vs baseline per transcript/gene: '
+                             'fold changes and tests, and rates per '
+                             'condition (tsv)')
     args = parser.parse_args(argv)
     if args.tl is not None and args.tl <= 0:
         parser.error('--tl must be positive')
 
-    rates, comparison = kinetics.differential_kinetics(
+    comparison = kinetics.differential_kinetics(
         kinetics.read_sample_sheet(args.samples), args.baseline,
         args.treatment, tl=args.tl, min_reads=args.min_reads,
         n_cpus=args.n_cpus)
-    rates.to_csv(args.output_rates, sep='\t', index=False)
     comparison.to_csv(args.output_comparison, sep='\t', index=False)
 
 

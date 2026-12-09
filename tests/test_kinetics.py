@@ -228,14 +228,10 @@ def simulate(tmp_path, tl_in_sheet):
 
 def test_differential(tmp_path):
     sheet = kinetics.read_sample_sheet(simulate(tmp_path, True))
-    rates, comparison = kinetics.differential_kinetics(sheet, 'b', 't',
-                                                       n_cpus=1)
+    comparison = kinetics.differential_kinetics(sheet, 'b', 't', n_cpus=1)
     # half-lives doubled in t: decay rate log2 fold change about -1
     assert comparison['log2fc_decay_rate'].median() == pytest.approx(
         -1, abs=0.1)
-    assert list(rates.columns) == ['gene', 'condition', 'decay_rate',
-                                   'sd_decay_rate', 'half_life',
-                                   'synthesis_rate', 'sd_synthesis_rate']
     assert list(comparison.columns[:2]) == ['gene', 'comparison']
     for quantity in ('expression', 'decay_rate', 'synthesis_rate'):
         for stat in ('log2fc', 'var_log2fc', 'p', 'padj'):
@@ -250,7 +246,7 @@ def test_differential(tmp_path):
     assert comparison['half_life_treatment'].to_numpy() == pytest.approx(
         (np.log(2) / comparison['decay_rate_treatment']).to_numpy(),
         nan_ok=True)
-    assert len(rates) == 2 * len(comparison)
+
 
 
 def test_differential_needs_tl(tmp_path):
@@ -264,7 +260,6 @@ def test_differential_command(tmp_path):
     differential_kinetics.main([
         '--samples', str(simulate(tmp_path, False)), '--tl', '3',
         '--baseline', 'b', '--treatment', 't', '--n-cpus', '1',
-        '--output-rates', str(tmp_path / 'r.tsv'),
         '--output-comparison', str(tmp_path / 'c.tsv')])
     assert len(pd.read_csv(tmp_path / 'c.tsv', sep='\t')) == 200
 
@@ -280,9 +275,9 @@ def test_norm_scales_size_factors(tmp_path):
     """Doubling a condition's norm adds 1 to the log2 fold changes of
     expression and synthesis, not decay."""
     sheet = kinetics.read_sample_sheet(simulate(tmp_path, True))
-    _, plain = kinetics.differential_kinetics(sheet, 'b', 't', n_cpus=1)
+    plain = kinetics.differential_kinetics(sheet, 'b', 't', n_cpus=1)
     sheet['norm'] = np.where(sheet['condition'] == 't', 2.0, 1.0)
-    _, scaled = kinetics.differential_kinetics(sheet, 'b', 't', n_cpus=1)
+    scaled = kinetics.differential_kinetics(sheet, 'b', 't', n_cpus=1)
     shift = lambda c: (scaled[c] - plain[c]).median()
     assert shift('log2fc_synthesis_rate') == pytest.approx(1, abs=0.02)
     assert shift('log2fc_expression') == pytest.approx(1, abs=0.02)

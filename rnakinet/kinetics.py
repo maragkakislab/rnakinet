@@ -34,7 +34,7 @@ Three layers, each usable on its own:
    Benjamini-Hochberg adjusted. The decay GLM and decay_test can also be
    used without DESeq2.
        read_sample_sheet, load_samples, expression_test, sample_rates,
-       condition_rates, fit_decay_glm, squeeze_var, decay_test, compare,
+       fit_decay_glm, squeeze_var, decay_test, compare,
        differential_kinetics
 
 Rates and half-lives are undefined (NaN) where all reads of a sample
@@ -500,41 +500,6 @@ def sample_rates(long):
     return out
 
 
-def condition_rates(rates, conditions=None):
-    """Per id and condition (all, or those listed): mean and SD over the
-    samples of the decay rate (decay_rate, sd_decay_rate), the half-life
-    of the mean decay rate (half_life) and, if present, the synthesis
-    rate (synthesis_rate, sd_synthesis_rate). NaN where a sample's rate
-    is undefined."""
-    level = id_column(rates)
-    if conditions is not None:
-        rates = rates[rates['condition'].isin(conditions)]
-    keys = [rates[level], rates['condition']]
-    values = ['decay_rate'] + (['synthesis_rate']
-                               if 'synthesis_rate' in rates.columns else [])
-    out = []
-    for value in values:
-        g = rates[value].groupby(keys)
-        undefined = rates[value].isna().groupby(keys).any()
-        out.append(g.mean().mask(undefined).rename(value))
-        out.append(g.std().mask(undefined).rename(f'sd_{value}'))
-        if value == 'decay_rate':
-            out.append((np.log(2) / out[-2]).rename('half_life'))
-    return pd.concat(out, axis=1).reset_index()
-
-
-def _condition_means(rates, value, level, treatment, baseline):
-    """Per id: mean of `value` over the treatment and the baseline
-    samples; NaN where a sample's value is."""
-    r = rates[rates['condition'].isin([treatment, baseline])]
-    means = []
-    for condition in (treatment, baseline):
-        c = r.loc[r['condition'] == condition]
-        undefined = c[value].isna().groupby(c[level]).any()
-        means.append(c.groupby(level)[value].mean().mask(undefined))
-    return means
-
-
 def fit_decay_glm(reads_labeled, reads, tl, treated, max_iter=50,
                   tol=1e-10):
     """Binomial GLM with complementary log-log link, per row (id), of
@@ -795,19 +760,15 @@ def compare(rates, baseline, treatment, expression=None):
 
 def differential_kinetics(sheet, baseline, treatment, tl=None,
                           min_reads=1, n_cpus=None):
-    """Sample sheet (read_sample_sheet) to a rates table (mean and SD of
-    the rates per id, baseline and treatment) and a comparison table
-    (compare, with a comparison column). DESeq2 uses all samples in the
-    sheet and all reads; ids need min_reads scored reads in every
-    sample."""
+    """Sample sheet (read_sample_sheet) to a comparison table (compare,
+    with a comparison column). DESeq2 uses all samples in the sheet and
+    all reads; ids need min_reads scored reads in every sample."""
     for condition in (baseline, treatment):
         if condition not in set(sheet['condition']):
             raise ValueError(f'no sample of condition {condition!r}')
     long = load_samples(sheet, tl=tl, min_reads=min_reads)
     long, expression = expression_test(long, baseline, treatment, n_cpus)
-    rates = sample_rates(long)
-    table = condition_rates(rates, [baseline, treatment])
-    comparison = compare(rates, baseline, treatment,
+    comparison = compare(sample_rates(long), baseline, treatment,
                          expression).reset_index()
     comparison.insert(1, 'comparison', f'{treatment}_vs_{baseline}')
-    return table, comparison
+    return comparison

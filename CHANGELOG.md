@@ -93,10 +93,10 @@ Changes to the `rnakinet` Python package (its commands, the
   of the read counts (all reads, scored or not; pydeseq2, new dependency),
   from the `rnakinet-sample-kinetics` tables of the samples in a sample
   sheet (labeling time per sample or `--tl`; `--min-reads` counts scored
-  reads). Outputs a rates table (decay
-  rate, half-life and synthesis rate per condition) and a comparison
-  table (fold changes, variances and p-values of expression, decay rate
-  and synthesis rate; rates and half-lives per condition). Decay:
+  reads). Outputs a comparison table: fold changes, variances and
+  p-values of expression, decay rate and synthesis rate, and the
+  model's decay rates, half-lives and synthesis rates per condition.
+  Decay:
   binomial GLM of the labeled reads with a complementary log-log link
   (log fold change of the decay rate), quasi-binomial dispersion from the
   replicates moderated across genes, t-test. A gene whose reads are all
@@ -114,7 +114,7 @@ Changes to the `rnakinet` Python package (its commands, the
 - Python API `rnakinet.kinetics`: per-sample read counts (and read
   assignment from a transcriptome alignment), rate functions with
   variances, and the multi-sample steps (sample sheet, long table,
-  DESeq2, rates, comparison) used by the commands.
+  DESeq2, per-sample rates, comparison) used by the commands.
 - `--read-ids`: predict only the reads listed in a file, read directly from
   the raw POD5 files; reports how many listed reads were found and stops if
   none are.

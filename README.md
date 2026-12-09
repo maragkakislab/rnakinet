@@ -228,19 +228,11 @@ rnakinet-differential-kinetics \
     --samples samples.tsv \
     --baseline control \
     --treatment stress \
-    --output-rates rates.tsv \
     --output-comparison comparison.tsv
 ```
 
 `--min-reads`: keep features with at least this many scored reads in
 every sample (default 1). Expression is tested on all their reads.
-
-`rates.tsv`, per feature and condition (long format):
-
-- `decay_rate`, `sd_decay_rate`: mean and SD of the samples' decay rates.
-- `half_life`: half-life of the mean decay rate.
-- `synthesis_rate`, `sd_synthesis_rate`: mean and SD of the samples'
-  synthesis rates.
 
 `comparison.tsv`, per feature, treatment vs baseline:
 
@@ -257,7 +249,9 @@ every sample (default 1). Expression is tested on all their reads.
 - `expression_mean`, `expression_baseline`, `expression_treatment`: mean
   normalized read counts, overall and per condition.
 - `decay_rate_*`, `half_life_*`: decay rate and half-life per condition,
-  from the model; empty if not tested.
+  from the model (the condition's reads pooled, so deeper samples weigh
+  more); empty if not tested. The rates' ratio is the fold change. Each
+  sample's own rate is in its `rnakinet-sample-kinetics` table.
 - `fraction_labeled_*`: labeled fraction per condition, pooled over its
   samples (effective counts); 0 or 1: not tested.
 - `synthesis_rate_*`: per condition, expression times decay rate.
