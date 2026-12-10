@@ -390,3 +390,22 @@ def test_squeeze_var():
     spread = rng.lognormal(0, 1, 5000) * rng.chisquare(df, 5000) / df
     post, d0, _ = kinetics.squeeze_var(spread, df)
     assert np.isfinite(d0) and post.std() < spread.std()
+
+
+def test_squeeze_var_trend():
+    """A prior level that rises with a covariate is recovered by the
+    trend; without it, high-covariate variances are pulled down."""
+    rng = np.random.default_rng(1)
+    df = 4
+    x = rng.uniform(0, 3, 5000)
+    level = 1 + np.exp(x)                       # e.g. 1 + v n g(mu)
+    var = level * rng.chisquare(df, 5000) / df
+    post, d0, s0 = kinetics.squeeze_var(var, df, covariate=x)
+    assert d0 > 50 or np.isinf(d0)
+    assert s0 == pytest.approx(level, rel=0.15)
+    # ids without a variance get the prior at their covariate
+    _, _, s0_missing = kinetics.squeeze_var(
+        np.where(x > 2.9, np.nan, var), df, covariate=x)
+    assert s0_missing[x > 2.9] == pytest.approx(level[x > 2.9], rel=0.2)
+    _, _, flat = kinetics.squeeze_var(var, df)
+    assert flat < level[x > 2.5].min()

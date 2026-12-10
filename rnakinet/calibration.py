@@ -28,8 +28,9 @@ Feature estimate (feature_fractions, fractions_from_llr): the labeled
 fraction pi of a feature (transcript, gene) maximizes
 sum_i ln((1 - pi) f0_i + pi f1_i) over its reads, which depends on the
 reads only through their llr; its variance is 1 / Fisher information.
-Effective counts (n_eff, pi n_eff: a binomial with the same variance)
-carry it into the count-based decay test.
+Effective counts (n_eff, pi n_eff: a binomial with the same variance;
+near 0 or 1, the same 95% bound) carry it into the count-based decay
+test.
 """
 from dataclasses import dataclass
 
@@ -291,9 +292,12 @@ def feature_fractions(f0, f1, codes, n=None, iterations=50):
     bisection; a maximum at the boundary (the likelihood still rising at
     0 or 1, e.g. every read more likely labeled) is exactly 0 or 1, so
     its decay rate is empty rather than set by the bisection's last
-    step. Effective reads are the information times p (1 - p), with p
-    kept 0.5 / reads away from 0 and 1 so that a sample at 0 or 1 keeps
-    its weight in its condition's pooled counts (decay test)."""
+    step. Effective reads are the information times pi (1 - pi). Near
+    0 or 1 (within 0.5 / reads, or at it) that binomial match fails: its
+    variance vanishes there while the estimate's, with a model that
+    does not separate the reads perfectly, does not. There the effective
+    reads are matched to the likelihood instead (_edge_reads), so such
+    a sample keeps a weight that grows with its depth."""
     codes = np.asarray(codes)
     n = int(codes.max()) + 1 if n is None else n
     f0, f1 = np.asarray(f0, dtype=float), np.asarray(f1, dtype=float)
@@ -311,10 +315,54 @@ def feature_fractions(f0, f1, codes, n=None, iterations=50):
     with np.errstate(divide='ignore'):
         var = 1 / _information(pi, f0, f1, codes, n)
         edge = 0.5 / np.maximum(reads, 1)
-    p = np.clip(pi, edge, 1 - edge)
-    n_eff = _information(p, f0, f1, codes, n) * p * (1 - p)
+    n_eff = _information(pi, f0, f1, codes, n) * pi * (1 - pi)
+    for side, near in ((0, pi < edge), (1, pi > 1 - edge)):
+        feats = np.flatnonzero(near & (reads > 0))
+        if len(feats):
+            n_eff[feats] = _edge_reads(f0, f1, codes, pi, feats, side)
     n_eff = np.where(reads > 0, n_eff, 0.0)
     return pi, var, n_eff, pi * n_eff
+
+
+EDGE_DROP = 1.92                     # log-likelihood: one-sided 95% bound
+EDGE_GRID = np.logspace(-6, 0, 200)[:-1]
+
+
+def _edge_reads(f0, f1, codes, pi, feats, side):
+    """Effective reads of the features `feats`, whose fraction pi is at
+    or near 0 (side 0) or 1 (side 1): n_eff such that a binomial with
+    none (all) of n_eff labeled loses EDGE_DROP log-likelihood at the
+    same distance q from that end as the feature's likelihood loses from
+    its maximum: n_eff = EDGE_DROP / -ln(1 - q). A model that is certain
+    of every read gives n_eff = reads. If the likelihood loses less than
+    EDGE_DROP over the whole range (little evidence), it is matched at
+    q = 0.5 instead."""
+    n = len(pi)
+    m = np.isin(codes, feats)
+    a, b, c = f0[m], f1[m], codes[m]
+    if side == 1:
+        a, b = b, a
+    p0 = pi[c] if side == 0 else 1 - pi[c]
+    top = np.bincount(c, np.log(np.maximum((1 - p0) * a + p0 * b, 1e-300)),
+                      n)[feats]
+    drop = np.empty((len(EDGE_GRID), len(feats)))
+    for j, q in enumerate(EDGE_GRID):
+        lik = np.bincount(c, np.log(np.maximum((1 - q) * a + q * b,
+                                                1e-300)), n)[feats]
+        drop[j] = top - lik
+    crossed = drop >= EDGE_DROP
+    j = np.argmax(crossed, 0)
+    cols = np.arange(len(feats))
+    j0 = np.maximum(j - 1, 0)
+    d0, d1 = drop[j0, cols], drop[j, cols]
+    with np.errstate(divide='ignore', invalid='ignore'):
+        w = np.clip(np.where(d1 > d0, (EDGE_DROP - d0) / (d1 - d0), 1.0),
+                    0, 1)
+    lq = np.log(EDGE_GRID)
+    q = np.exp(lq[j0] + w * (lq[j] - lq[j0]))
+    half = np.searchsorted(EDGE_GRID, 0.5)
+    return np.where(crossed.any(0), EDGE_DROP / -np.log1p(-q),
+                    np.maximum(drop[half], 0) / np.log(2))
 
 
 def fractions_from_llr(llr, codes, n=None):

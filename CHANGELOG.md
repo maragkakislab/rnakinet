@@ -53,8 +53,9 @@ Changes to the `rnakinet` Python package (its commands, the
   `fraction_labeled` (was
   `percentage_modified`), `var_fraction_labeled`, `reads_effective` and
   `reads_labeled_effective` (new, calibrated only: the estimate's
-  variance and binomial counts with that variance, used by the decay
-  test of `rnakinet-differential-kinetics`), `decay_rate` (new),
+  variance and binomial counts with that variance, near 0 or 1 with
+  its 95% bound, used by the decay test of
+  `rnakinet-differential-kinetics`), `decay_rate` (new),
   `half_life` (was `pred_t5`). Features with a fraction of 0 or 1 are
   kept, with empty rates (were dropped).
 
@@ -98,8 +99,10 @@ Changes to the `rnakinet` Python package (its commands, the
   model's decay rates, half-lives and synthesis rates per condition.
   Decay: binomial model of the labeled reads with a complementary
   log-log link, quasi-likelihood F-test of one rate against one per
-  condition, dispersion from the replicates moderated across genes (as
-  edgeR's glmQLFTest). The test holds when a condition's reads are all
+  condition, dispersion from the replicates moderated across genes with
+  a trend over read depth and labeled fraction (as edgeR's glmQLFTest;
+  without the trend, false positives ranged from 2% to 9% by fraction).
+  The test holds when a condition's reads are all
   labeled or all unlabeled, without pseudocounts: there the rate is only
   bounded by the labeling time, so it and the fold change are empty, and
   `fraction_labeled_baseline` and `fraction_labeled_treatment` (pooled

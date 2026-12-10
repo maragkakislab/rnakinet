@@ -28,8 +28,8 @@ Three layers, each usable on its own:
      counts of calibrated tables), fraction 1 - exp(-k tl) per
      condition; quasi-likelihood F-test of one rate against one per
      condition, with the dispersion from the replicates moderated
-     across ids (empirical Bayes). Valid when a condition's reads are
-     all labeled or all unlabeled.
+     across ids (empirical Bayes, trending with depth and fraction).
+     Valid when a condition's reads are all labeled or all unlabeled.
    - synthesis (= abundance x decay rate): DESeq2 log2 fold change plus
      the decay log2 fold change, variances added.
    Benjamini-Hochberg adjusted. fit_decay_rate and decay_test can also
@@ -552,27 +552,74 @@ def fit_decay_rate(reads_labeled, reads, tl, max_iter=50, tol=1e-10):
     return rate, var, deviance, chi2
 
 
-def squeeze_var(var, df):
-    """Empirical Bayes moderation of variances (limma's squeezeVar, no
-    trend): fits a scaled inverse chi-squared prior (s0^2, d0) to the
-    variances (each with df degrees of freedom) and returns the
-    posterior variances, d0 and s0^2. d0 is inf when the variances vary
-    no more than sampling alone explains."""
+def squeeze_var(var, df, covariate=None):
+    """Empirical Bayes moderation of variances (limma's squeezeVar): fits
+    a scaled inverse chi-squared prior (s0^2, d0) to the variances (each
+    with df degrees of freedom) and returns the posterior variances, d0
+    and s0^2. With a covariate (one value per variance), log s0^2 is a
+    natural cubic spline of it (limma's trend; up to 4 degrees of
+    freedom, knots at quantiles) and s0^2 is returned per variance,
+    including those without a finite variance (evaluated at their
+    covariate, clamped to the fitted range; the median where missing).
+    d0 is inf when the variances vary around the prior no more than
+    sampling alone explains."""
     from scipy.special import digamma, polygamma
 
     var = np.asarray(var, dtype=float)
     good = np.isfinite(var) & (var > 0)
-    z = np.log(var[good])
-    e = z - digamma(df / 2) + np.log(df / 2)
-    excess = e.var(ddof=1) - polygamma(1, df / 2)
+    if covariate is not None:
+        x = np.asarray(covariate, dtype=float)
+        good &= np.isfinite(x)
+    e = np.log(var[good]) - digamma(df / 2) + np.log(df / 2)
+    n = len(e)
+    if covariate is None or n < 3:
+        design = np.ones((n, 1))
+        trend = None
+    else:
+        x_fit = x[good]
+        knots = np.unique(np.quantile(
+            x_fit, np.linspace(0, 1, 2 + (n >= 6) + (n >= 30) + 1)))
+        trend = (knots, np.median(x_fit))
+        design = _natural_spline(x_fit, knots)
+        if n - design.shape[1] < 2:          # too few to fit a trend
+            design, trend = np.ones((n, 1)), None
+    coef = np.linalg.lstsq(design, e, rcond=None)[0]
+    fitted = design @ coef
+    excess = (((e - fitted) ** 2).sum() / (n - design.shape[1])
+              - polygamma(1, df / 2))
+    if trend is None:
+        level = np.full(var.shape, fitted[0])
+    else:
+        knots, middle = trend
+        at = np.clip(np.where(np.isfinite(x), x, middle), knots[0],
+                     knots[-1])
+        level = _natural_spline(at, knots) @ coef
     if excess > 0:
         d0 = 2 * _trigamma_inverse(excess)
-        s0 = np.exp(e.mean() + digamma(d0 / 2) - np.log(d0 / 2))
+        s0 = np.exp(level + digamma(d0 / 2) - np.log(d0 / 2))
         post = (d0 * s0 + df * var) / (d0 + df)
     else:
-        d0, s0 = np.inf, np.exp(e.mean())
-        post = np.full_like(var, s0)
-    return np.where(np.isfinite(var), post, np.nan), d0, s0
+        d0, s0 = np.inf, np.exp(level)
+        post = s0
+    post = np.where(np.isfinite(var), post, np.nan)
+    return post, d0, (s0 if covariate is not None else float(s0[0]))
+
+
+def _natural_spline(x, knots):
+    """Natural cubic spline basis (intercept, x and len(knots) - 2
+    truncated-power terms; Hastie et al., Elements of Statistical
+    Learning, eq. 5.4-5.5), x scaled to the knots' range."""
+    lo, hi = knots[0], knots[-1]
+    scale = hi - lo if hi > lo else 1.0
+    u, k = (x - lo) / scale, (knots - lo) / scale
+    cols = [np.ones_like(u), u]
+    if len(k) > 2:
+        def d(j):
+            return ((np.maximum(u - k[j], 0) ** 3
+                     - np.maximum(u - k[-1], 0) ** 3) / (k[-1] - k[j]))
+        last = d(len(k) - 2)
+        cols += [d(j) - last for j in range(len(k) - 2)]
+    return np.column_stack(cols)
 
 
 def _trigamma_inverse(x):
@@ -589,6 +636,28 @@ def _trigamma_inverse(x):
     return y
 
 
+def _dispersion_covariate(fits, n, tl, treated):
+    """Per id: log of the mean over its samples (in conditions not at
+    the boundary) of n g(mu), with n the sample's effective reads, mu its
+    fitted fraction and g(p) = (1 - p) ln(1 - p)^2 / p. Replicate
+    variation of the log decay rate with variance v gives a Pearson
+    dispersion of about 1 + v n g(mu), so the dispersion rises with this
+    covariate, through both depth and fraction."""
+    total = np.zeros(len(n))
+    count = np.zeros(len(n))
+    for name, g in (('baseline', ~treated), ('treatment', treated)):
+        rate = fits[name][0]
+        inside = np.isfinite(fits[name][1])
+        with np.errstate(all='ignore'):
+            kt = np.where(inside, rate, np.nan)[:, None] * tl[g]
+            mu = -np.expm1(-kt)
+            shape = np.exp(-kt) * kt ** 2 / mu
+        total += np.where(inside, (n[:, g] * shape).sum(1), 0)
+        count += np.where(inside, g.sum(), 0)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        return np.log(total / count)
+
+
 def decay_test(long, baseline, treatment):
     """Per id: quasi-likelihood F-test of the decay rate, treatment vs
     baseline, on the effective counts (load_samples) of the samples of
@@ -596,7 +665,8 @@ def decay_test(long, baseline, treatment):
     rate and one shared rate are fit (fit_decay_rate); F is the drop in
     deviance from the shared rate to the two rates, over the Pearson
     dispersion of the two-rate fit moderated across ids (squeeze_var,
-    prior from the ids without a condition at the boundary), on 1 and
+    prior from the ids without a condition at the boundary, trending
+    with read depth and fraction: _dispersion_covariate), on 1 and
     d0 + residual degrees of freedom. With one sample per condition the
     dispersion is 1 (binomial) and F a chi-square.
 
@@ -646,9 +716,10 @@ def decay_test(long, baseline, treatment):
         with np.errstate(divide='ignore', invalid='ignore'):
             raw = np.where(residual_df > 0, chi2 / residual_df, np.nan)
         _, d0, s0 = squeeze_var(
-            np.where(residual_df == full_df, raw, np.nan), full_df)
+            np.where(residual_df == full_df, raw, np.nan), full_df,
+            covariate=_dispersion_covariate(fits, n, tl, treated))
         if np.isinf(d0):
-            dispersion = np.full(len(k), s0)
+            dispersion = s0
         else:
             dispersion = ((d0 * s0 + residual_df * np.nan_to_num(raw))
                           / (d0 + residual_df))

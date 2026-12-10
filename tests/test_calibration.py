@@ -111,6 +111,30 @@ def test_feature_fractions_boundary():
     assert np.isnan(kinetics.half_life(p, 3)[:2]).all()
 
 
+def test_edge_effective_reads():
+    """Near 0 or 1 the effective reads follow the likelihood: a model
+    certain of every read gives n_eff = reads, an imperfect one fewer,
+    growing with depth (the old 0.5 / reads rule gave < 1 at any depth).
+    For a feature truly at 0 the likelihood is flat there, so the bound
+    and n_eff scale with sqrt(reads)."""
+    certain = np.r_[np.full(40, -40.0), np.full(25, 40.0)]
+    codes = np.r_[np.zeros(40, int), np.ones(25, int)]
+    pi, _, n_eff, k_eff = calibration.fractions_from_llr(certain, codes)
+    assert pi.tolist() == [0, 1]
+    assert n_eff == pytest.approx([40, 25], rel=0.02)
+    assert k_eff == pytest.approx([0, 25], rel=0.02)
+    rng = np.random.default_rng(0)
+    weights = []
+    for reads in (30, 300):
+        llr = rng.normal(-2, 2, reads)          # mostly unlabeled reads
+        llr -= max(0, np.log(np.exp(llr).mean())) + 0.01  # keep pi at 0
+        pi, _, n_eff, _ = calibration.fractions_from_llr(
+            llr, np.zeros(reads, int))
+        assert pi[0] == 0 and 1 < n_eff[0] < reads
+        weights.append(n_eff[0])
+    assert weights[1] > 2 * weights[0]          # 10x reads, ~sqrt(10)
+
+
 def test_fit_run_recovers_fractions(reference):
     """A run on its own scale, features of known labeled fraction: the
     estimates are unbiased, raw called fractions are not."""

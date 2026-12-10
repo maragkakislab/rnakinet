@@ -194,7 +194,9 @@ Output columns (one row per feature):
   reads' `llr`; with `--use-uncalibrated`, fraction_called.
 - calibrated only: `var_fraction_labeled` (its variance), and
   `reads_effective` and `reads_labeled_effective` (binomial counts with
-  that variance; the decay test of step 5 uses them).
+  that variance; the decay test of step 5 uses them). Near a fraction of
+  0 or 1 they match the estimate's 95% bound instead, as the binomial
+  variance vanishes there while the estimate's does not.
 - `decay_rate`: per hour, -ln(1 - fraction_labeled)/tl at steady state;
   empty if the fraction is 0 or 1 (the labeling time only bounds it).
 - `half_life`: hours, ln(2)/decay_rate; empty if the fraction is 0 or 1.
@@ -242,7 +244,11 @@ every sample (default 1). Expression is tested on all their reads.
   - `decay_rate`: quasi-likelihood F-test of a binomial model of the
     labeled reads (the effective counts of calibrated tables): one rate
     against one per condition, with replicate variation (dispersion
-    moderated across genes). Half-lives change by the inverse. A
+    moderated across genes, trending with read depth and labeled
+    fraction). Half-lives change by the inverse. In simulations, genes
+    with a calibrated sample at a fraction of 0 or 1 have about twice
+    the nominal false positives (10% at p < 0.05), other genes the
+    nominal rate. A
     condition whose reads are all labeled or all unlabeled is tested
     too (e.g. half against all labeled), but its rate is only bounded
     by the labeling time, so the fold change is empty: see
